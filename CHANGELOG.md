@@ -28,6 +28,16 @@ All notable changes to this project are documented here. The format follows
 - Script export: per tool, combined set, predefined groups or all-in-one.
 - Version mode per export or node: `pinned` (tested versions, default) or `latest` (newest stable releases looked
   up at install time, untested); the versions used are recorded in the deployment report.
+- Optional log sources chosen at export: `cloud-logs` role with Wazuh modules for AWS (CloudTrail, VPC Flow,
+  GuardDuty, Config, WAF, ALB, S3 access, CloudWatch, Inspector), Azure (Log Analytics, Graph, Storage), GCP
+  (Pub/Sub, buckets, Google Workspace through Cloud Logging), Microsoft 365, MS Graph and GitHub; Vector inputs for
+  plain syslog, HTTP and existing Kafka topics.
+- Log path per size: Kafka topic `siem-logs` (RF 3, min ISR 2, 12 partitions, 7 days) between forwarders and
+  managers for medium and large, direct for small; local HAProxy per forwarder for manager failover; agents get
+  all managers in a per-host order; Vector disk buffers; mutual TLS required on the Vector syslog input.
+- Indexer: ISM retention (90 days), replicas 1, heap capped at 31 GB, optional daily S3 snapshots.
+  Prometheus disk (75 %) and node-down alerts. DFIR-IRIS integration on every Wazuh manager.
+  Kafka controllers limited to the first three nodes.
 - Sizing presets lab, small, medium, large.
 - Final deployment report (Markdown + HTML with Mermaid diagram), secret-free.
 - English deployment plan (`docs/deployment-plan.md`) with architecture, standards mapping, phased rollout,

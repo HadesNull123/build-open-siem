@@ -94,6 +94,9 @@
         <select id="xship"><option value="yes">yes</option><option value="no">no (keep local)</option><option value="ask">ask at install</option></select>
         via <select id="xfwd"><option value="direct">direct to Wazuh</option></select>
       </div>
+      <details style="margin:8px 0"><summary>Optional log sources <span class="muted">(cloud-logs runs on wazuh-1; syslog/HTTP/Kafka inputs on the forwarders)</span></summary>
+        <div id="xsources" style="font-size:13px; margin-top:6px"></div>
+      </details>
       <div style="margin:8px 0">Versions:
         <select id="xversions"><option value="pinned">pinned, tested (recommended)</option><option value="latest">latest stable releases (untested)</option></select>
         <div id="xvwarn" style="display:none; color:var(--warn); margin-top:4px">Latest stable releases are looked up on each node at install time and have NOT been tested with this installer. A new release can change its configuration and break a step or an integration. The versions used are recorded in the deployment report.</div>
@@ -207,7 +210,8 @@ document.addEventListener("click", async ev => {
     const q = new URLSearchParams({mode, roles, group: document.getElementById("xgroup").value,
       harden: document.getElementById("xharden").value, level: document.getElementById("xlevel").value,
       deploy_mode: document.getElementById("xdeploy").value, ship_logs: document.getElementById("xship").value,
-      forwarder: document.getElementById("xfwd").value, versions: document.getElementById("xversions").value});
+      forwarder: document.getElementById("xfwd").value, versions: document.getElementById("xversions").value,
+      sources: [...document.querySelectorAll("#xsources input:checked")].map(x => x.value).join(",")});
     const r = await fetch("/ui/api/export/script?" + q);
     const msg = document.getElementById("xmsg");
     if (!r.ok) { msg.textContent = (await r.json()).detail; return; }
@@ -233,6 +237,8 @@ document.addEventListener("change", ev => {
       `<label style="display:block"><input type="checkbox" value="${esc(r.id)}"> ${esc(r.id)}${r.planned ? " (" + r.planned + ")" : ""}${r.docker ? " · docker" : ""}</label>`).join("");
     document.getElementById("xgroup").innerHTML += Object.entries(xo.groups).map(([k, v]) =>
       `<option value="${esc(k)}">${esc(k)}: ${esc(v.join(", "))}</option>`).join("");
+    document.getElementById("xsources").innerHTML = (xo.sources || []).map(x =>
+      `<label style="display:block"><input type="checkbox" value="${esc(x.id)}"> ${esc(x.id)} <span class="muted">${esc(x.title)} · ${esc(x.role)}</span></label>`).join("");
     document.getElementById("xfwd").innerHTML += (xo.forwarders || []).map(f =>
       `<option value="${esc(f)}">forwarder ${esc(f)}</option>`).join("");
     if (!isAdmin) document.getElementById("exportbox").style.display = "none";

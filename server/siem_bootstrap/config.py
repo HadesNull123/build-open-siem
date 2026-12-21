@@ -92,6 +92,8 @@ ROLES: list[dict] = [
      "ports": [3333, 8091], "check_ports": [8091]},
     {"id": "oxidized", "title": "Oxidized (network device configuration backup)", "name": "oxidized-{n}",
      "ports": [8899], "check_ports": [8899]},
+    {"id": "cloud-logs", "title": "Cloud and SaaS log sources pulled by the Wazuh manager (AWS, Azure, GCP, Microsoft 365, GitHub); put it on wazuh-1",
+     "name": "cloud-{n}", "ports": [], "check_ports": []},
     {"id": "wazuh-agent", "title": "Wazuh agent only (extra machine to monitor)", "name": "agent-{n}",
      "ports": [], "check_ports": []},
     {"id": "log-shipper", "title": "Ship this machine's logs through a forwarder (rsyslog TLS to Vector) instead of direct", "name": "shipper-{n}",
@@ -159,6 +161,45 @@ DEFAULT_OPTIONS = {
     "hardening_level": 1,
     # Enable the selftest role (for testing, installs nothing real)
     "test_mode": False,
+    # Path of syslog/HTTP logs collected by the Vector forwarders:
+    #   "auto"   = through Kafka when the plan has Kafka (medium/large), otherwise forwarder -> manager
+    #   "kafka"  = always through Kafka (the plan must have Kafka)
+    #   "direct" = forwarder -> manager even if Kafka exists (Kafka then only serves other uses)
+    # Agents, cloud APIs and SaaS APIs never go through Kafka: see "Choosing the log path" in the README.
+    "log_path": "auto",
+    # Vector disk buffer per sink, in GB (keeps logs while the managers or Kafka are unreachable)
+    "vector_buffer_gb": 20,
+    # Days alerts stay in the indexer before the ISM policy deletes them (the archive keeps raw logs longer)
+    "hot_retention_days": 90,
+    # Days of daily indexer snapshots to keep (only when an S3 snapshot repository is configured)
+    "snapshot_retention_days": 30,
+    # Warn when a disk of an indexer node is fuller than this (percent)
+    "disk_alert_percent": 75,
+}
+
+# Optional log sources, chosen at export or with install.sh --sources. "cloud-logs" sources are pulled by the
+# Wazuh manager's built-in modules (no extra hop); "log-pipeline" sources are extra Vector inputs.
+SOURCES: dict[str, dict] = {
+    "aws-cloudtrail": {"role": "cloud-logs", "title": "AWS CloudTrail (S3 bucket)"},
+    "aws-vpcflow": {"role": "cloud-logs", "title": "AWS VPC Flow Logs (S3 bucket)"},
+    "aws-guardduty": {"role": "cloud-logs", "title": "AWS GuardDuty findings (S3 bucket)"},
+    "aws-config": {"role": "cloud-logs", "title": "AWS Config (S3 bucket)"},
+    "aws-waf": {"role": "cloud-logs", "title": "AWS WAF logs (S3 bucket)"},
+    "aws-alb": {"role": "cloud-logs", "title": "AWS ALB/ELB access logs (S3 bucket)"},
+    "aws-s3-access": {"role": "cloud-logs", "title": "AWS S3 server access logs"},
+    "aws-cloudwatch": {"role": "cloud-logs", "title": "AWS CloudWatch Logs groups"},
+    "aws-inspector": {"role": "cloud-logs", "title": "AWS Inspector findings"},
+    "azure-log-analytics": {"role": "cloud-logs", "title": "Azure Log Analytics workspace (activity, Defender, Sentinel tables)"},
+    "azure-graph": {"role": "cloud-logs", "title": "Microsoft Entra ID audit and sign-ins (Graph)"},
+    "azure-storage": {"role": "cloud-logs", "title": "Azure Storage blobs (exported diagnostic logs)"},
+    "gcp-pubsub": {"role": "cloud-logs", "title": "Google Cloud Logging through Pub/Sub (also Google Workspace shared to Cloud Logging)"},
+    "gcp-bucket": {"role": "cloud-logs", "title": "Google Cloud Storage access logs (bucket)"},
+    "office365": {"role": "cloud-logs", "title": "Microsoft 365 / Office 365 audit (Management Activity API)"},
+    "ms-graph": {"role": "cloud-logs", "title": "Microsoft Defender XDR alerts, incidents, Entra ID Protection (Graph)"},
+    "github": {"role": "cloud-logs", "title": "GitHub organisation audit log"},
+    "syslog-plain": {"role": "log-pipeline", "title": "Plain syslog UDP/TCP 5514 on the forwarders (devices without TLS)"},
+    "http": {"role": "log-pipeline", "title": "HTTPS endpoint on the forwarders for JSON/NDJSON logs (port 8088, basic auth)"},
+    "kafka-external": {"role": "log-pipeline", "title": "Topics from an external Kafka cluster"},
 }
 
 # Specific secrets shared with other roles to wire integrations (besides the owning role)
@@ -182,6 +223,7 @@ EXPORT_GROUPS: dict[str, list[str]] = {
     "network-sensor": ["sensor"],
     "threat-intel": ["misp"],
     "cloud-posture": ["prowler"],
+    "cloud-logs": ["cloud-logs"],
     "kubernetes-security": ["k8s"],
     "monitoring": ["monitoring"],
     "asset-grc": ["glpi", "netbox"],
@@ -195,7 +237,7 @@ EXPORT_GROUPS: dict[str, list[str]] = {
 PHASES: dict[str, int] = {
     "common": 0, "hardening": 0, "glpi": 0, "glpi-agent": 0, "netbox": 0, "ciso-assistant": 0, "keycloak": 0,
     "wazuh-indexer": 1, "wazuh-server": 1, "wazuh-dashboard": 1, "wazuh-agent": 1, "kafka": 1, "log-pipeline": 1,
-    "log-shipper": 1, "monitoring": 1, "dns-rpz": 1, "sysmon-linux": 1, "malware-scan": 1,
+    "log-shipper": 1, "cloud-logs": 1, "monitoring": 1, "dns-rpz": 1, "sysmon-linux": 1, "malware-scan": 1,
     "k8s": 2,
     "sensor": 3, "opencanary": 3, "mail-security": 3, "canarytokens": 3,
     "greenbone": 4, "prowler": 4, "openbao": 4, "warpgate": 4, "harbor": 4, "dependency-track": 4,

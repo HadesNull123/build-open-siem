@@ -393,7 +393,7 @@ def cmd_export_scripts(a: argparse.Namespace) -> None:
     app, _ = _state(Path(a.data))
     data, name, _media = app.state.export_scripts(a.mode, a.roles or "", a.group or "", a.harden,
                                                   a.cis_level, a.deploy_mode, a.ship_logs, a.forwarder,
-                                                  a.versions)
+                                                  a.versions, a.sources or "")
     out = Path(a.out_dir) / name
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_bytes(data)
@@ -490,6 +490,7 @@ def main() -> None:
     p.add_argument("--forwarder", default="direct", help="direct (straight to Wazuh) or a forwarder name, e.g. vector-1")
     p.add_argument("--versions", choices=["pinned", "latest"], default="pinned",
                    help="pinned = tested versions from versions.env; latest = newest stable releases at install time (untested)")
+    p.add_argument("--sources", help="optional log sources, comma separated (see the README), e.g. gcp-pubsub,office365")
     p.add_argument("--out-dir", default=".")
     p.set_defaults(fn=cmd_export_scripts)
     p = sub.add_parser("report", help="generate the deployment report (Markdown + HTML, no secrets)")

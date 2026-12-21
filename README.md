@@ -23,6 +23,9 @@
 - [Security model](#security-model)
 - [OS hardening (CIS)](#os-hardening-cis)
 - [Log shipping and forwarders](#log-shipping-and-forwarders)
+  - [Choosing the log path](#choosing-the-log-path)
+  - [Optional log sources](#optional-log-sources)
+  - [Retention, capacity and resilience](#retention-capacity-and-resilience)
 - [Integrations and end-to-end verification](#integrations-and-end-to-end-verification)
 - [Exporting install scripts](#exporting-install-scripts)
 - [Version mode: pinned or latest](#version-mode-pinned-or-latest)
@@ -183,8 +186,9 @@ Roles are grouped by the rollout phases of the [deployment plan](docs/deployment
 | 0 | `keycloak` | Keycloak SSO with MFA realm `siem` | docker | 8443, 9000 |
 | 1 | `wazuh-indexer`, `wazuh-server`, `wazuh-dashboard` | Wazuh 4.14 cluster via the official installation assistant | native | 9200, 1514/1515/55000, 443 |
 | 1 | `wazuh-agent` (auto) | Wazuh agent + extra log sources from other roles | native | - |
-| 1 | `kafka` | Apache Kafka 4.4 KRaft, mutual TLS | native / docker | 9092, 9093 |
-| 1 | `log-pipeline` | Vector forwarder (syslog TLS 6514, Kafka in, Wazuh out, optional S3 archive) | native | 6514 |
+| 1 | `kafka` | Apache Kafka 4.4 KRaft, mutual TLS, topic `siem-logs` | native / docker | 9092, 9093 |
+| 1 | `log-pipeline` | Vector forwarder + local HAProxy (syslog TLS 6514, syslog 5514, HTTP 8088, optional Kafka path, disk buffers, optional S3 archive) | native | 6514, 5514, 8088 |
+| 1 | `cloud-logs` | Wazuh cloud modules on `wazuh-1`: AWS, Azure, GCP, Microsoft 365, MS Graph, GitHub | native | - |
 | 1 | `log-shipper` (auto) | rsyslog over TLS to the chosen forwarder | native | - |
 | 1 | `monitoring` | Prometheus + Grafana (Keycloak SSO) | native | 9090, 3000 |
 | 1 | `dns-rpz` | Unbound resolver with RPZ blocklist and query logs | native | 53 |
@@ -322,9 +326,68 @@ When the operator answers yes (or passes `--harden`), the `hardening` role runs 
 At install time (or baked into an exported script) the operator chooses:
 
 - **Ship logs to the SIEM?** `--ship-logs yes|no` (default yes; `no` keeps logs local).
-- **Path**: `--forwarder direct` (Wazuh agent straight to the Wazuh manager, default) or `--forwarder vector-1` (rsyslog over TLS to that Vector forwarder, which sends to the manager and optionally to Kafka/S3 archive).
+- **Path**: `--forwarder direct` (Wazuh agent straight to the Wazuh managers, default) or `--forwarder vector-1` (rsyslog over TLS to that Vector forwarder).
 
 Every role declares the log files it produces (Suricata `eve.json`, Zeek JSON, OpenCanary, Prowler findings, ClamAV/YARA results, Unbound queries, Rspamd...). Those sources follow whichever path the node uses, and the end-to-end check covers both paths.
+
+### Choosing the log path
+
+Every component stays available; the installer only decides whether an intermediary sits in the path, and picks the cheapest path that is still safe as the default. You can override each choice.
+
+| Source | Default path | Why | Alternative |
+|---|---|---|---|
+| Hosts with a Wazuh agent (all nodes, servers, Kubernetes DaemonSet) | Agent -> Wazuh managers directly | The agent already buffers on disk, compresses, encrypts and fails over. Each agent gets every manager in a different order (hash of its hostname), so load spreads evenly and a lost manager is skipped. A broker adds nothing here. | `--forwarder vector-N` |
+| AWS, Azure, Microsoft 365, MS Graph, GitHub (cloud APIs) | Pulled by Wazuh manager modules on `wazuh-1` (`cloud-logs` role) | The cloud side already stores and buffers the logs (S3, Log Analytics, Graph API); the manager reads them at its own pace, so a queue in between is pure cost. | - |
+| GCP logs | Cloud Logging sink -> Pub/Sub (or a bucket) -> Wazuh `gcp-pubsub` / `gcp-bucket` | Pub/Sub is how Google exports logs; it is the buffer. | `gcp-bucket` for cheaper, slower delivery |
+| Google Workspace | Workspace -> Cloud Logging -> Pub/Sub -> `gcp-pubsub` | Workspace audit logs reach Cloud Logging when sharing to GCP is on; this reuses the Pub/Sub path. | - |
+| Network devices, appliances, apps that only speak syslog or HTTP | Vector forwarder (`log-pipeline`) | They cannot run an agent and do not buffer; Vector receives (syslog TLS 6514, plain 5514, HTTP 8088), buffers on disk and forwards. | - |
+| Forwarder -> managers, `small` / `lab` | Vector -> local HAProxy -> managers | Low volume: Vector's disk buffer (default 20 GB, `vector_buffer_gb`) covers a manager restart. | Set `log_path: kafka` and add Kafka |
+| Forwarder -> managers, `medium` / `large` | Vector -> Kafka topic `siem-logs` -> Vector -> HAProxy -> managers | High volume and bursts: Kafka holds 7 days with RF 3 / min ISR 2 across 12 partitions, so a manager or indexer outage loses nothing and logs can be replayed. | Set `log_path: direct` |
+| Existing Kafka topics of yours | Vector `kafka-external` source | Reads your topic as a consumer group, no data copied by hand. | - |
+
+`log_path` in the plan is `auto` (Kafka when the plan has Kafka nodes, otherwise direct), `kafka` or `direct`. Each forwarder runs a local HAProxy on 127.0.0.1:5140 that sends to one manager (chosen by the forwarder's number) with the others as health-checked backups, so no virtual IP or extra load balancer is needed. Vector enforces mutual TLS on 6514 (clients need a certificate from the cluster CA). The HTTP input uses TLS and basic auth (user `siem`, random password kept as the vault-encrypted cluster secret `log-pipeline/http_password`). When S3 archive settings are given, Vector also writes every raw event to S3 (`aws_s3` sink), which is on by default whenever a bucket is configured.
+
+### Optional log sources
+
+Pick sources in the export panel (**Log sources**), with `siemctl export-scripts --sources a,b`, or on the node with `install.sh --sources a,b`. Nothing is enabled unless you choose it.
+
+| Role | Source ids | Wazuh module / Vector input |
+|---|---|---|
+| `cloud-logs` (on `wazuh-1`) | `aws-cloudtrail`, `aws-vpcflow`, `aws-guardduty`, `aws-config`, `aws-waf`, `aws-alb`, `aws-s3-access`, `aws-cloudwatch`, `aws-inspector` | `aws-s3` wodle (buckets and services) |
+| | `azure-log-analytics`, `azure-graph`, `azure-storage` | `azure-logs` wodle |
+| | `gcp-pubsub`, `gcp-bucket` (also Google Workspace via Cloud Logging) | `gcp-pubsub`, `gcp-bucket` |
+| | `office365`, `ms-graph`, `github` | `office365`, `ms-graph`, `github` modules |
+| `log-pipeline` | `syslog-plain`, `http`, `kafka-external` | Vector `syslog` (UDP/TCP 5514), `http_server` (8088, TLS + basic auth), `kafka` |
+
+The `cloud-logs` role writes a template to `/etc/siem-installer/cloud-sources.ini` (mode 0600) with only the chosen sources, stops and asks you to fill in bucket names, tenant ids and credentials, then on `install.sh --role cloud-logs --force` it validates the file, stores credential files under `/var/ossec/wodles/credentials` (0640 root:wazuh) and adds one marked block to `ossec.conf`. Prefer IAM roles / instance profiles over access keys where the cloud allows it. Credentials never go to the bootstrap server. A source shows as **verified** once its first event reaches `alerts.json`, otherwise **manual** with the next step, so a quiet source does not block `COMPLETE`.
+
+Environment variables read on the node (never stored by the bootstrap server except as vault-encrypted cluster secrets where noted):
+
+| Variable | Used by | Purpose |
+|---|---|---|
+| `SIEM_SNAPSHOT_S3_BUCKET`, `_ENDPOINT`, `_KEY`, `_SECRET` | `wazuh-indexer` | Daily indexer snapshots to S3 (shared to the other indexers as an encrypted vault secret). Use a bucket with Object Lock for immutability. |
+| `SIEM_ARCHIVE_S3_BUCKET`, `_ENDPOINT`, `_REGION`, `_KEY`, `_SECRET` | `log-pipeline` | Raw log archive to S3 |
+| `SIEM_EXT_KAFKA_BOOTSTRAP`, `_TOPICS`, `_TLS` | `log-pipeline` | Read from your existing Kafka (mutual TLS with the node certificate unless `_TLS=no`) |
+
+### Retention, capacity and resilience
+
+| Item | Default | Plan option |
+|---|---|---|
+| Alerts and archives in the indexer | Deleted after 90 days by the ISM policy `siem-retention` | `hot_retention_days` |
+| Indexer snapshots | Daily at 01:00 UTC to S3, keep 30 days (at least 3) | `snapshot_retention_days` |
+| Disk alert | Prometheus `DiskUsageHigh` above 75 % for 10 minutes, plus `NodeDown` | `disk_alert_percent` |
+| Vector disk buffer | 20 GB per sink, blocks when full (no silent drop) | `vector_buffer_gb` (20-50 recommended) |
+| Indexer heap | Half the RAM, capped at 31 GB (compressed pointers) | - |
+| Index replicas | 1 when there are 2 or more indexers | - |
+| Kafka | First 3 nodes are controllers + brokers, the rest brokers only (large: 5 nodes = 3 controllers, 2 pure brokers) | - |
+| DFIR-IRIS alerts | Integration configured on every Wazuh manager, not only the master | - |
+
+Accepted trade-offs, documented rather than hidden:
+
+- **`small` has one Wazuh manager.** Agents buffer locally and Vector buffers on disk, so a manager restart loses nothing, but a lost manager stops alerting until it is rebuilt. Set `wazuh-server` to 2 in the plan to remove this single point of failure; agents and forwarders pick up the second manager automatically.
+- **`large` uses 9 general-purpose indexers.** For more than ~300 GB/day, add 3 dedicated cluster-manager nodes and hot/warm tiers by editing the plan and the indexer node roles; this is not automated yet (see the [roadmap](#roadmap-and-known-limitations)).
+- **`trusted_cidr`** is one range per cluster. In segmented networks, set it to the management zone only and let UFW rules for each service be narrowed per zone after install.
+- **Velero** backups of the Kubernetes clusters run when `SIEM_VELERO_BUCKET` (and its URL and keys) are set for the `k8s` role.
 
 ## Integrations and end-to-end verification
 
@@ -399,9 +462,10 @@ Tested in a sandbox (Ubuntu 24.04 containers, no systemd, no real hardware), wit
 - Bootstrap (venv): `init` with vault passphrase, `serve`, pinned-key download, install-password auth, export in all three modes, report generation, encrypted export, secret-free DB and event log.
 - Real installs: Apache Kafka 4.4 KRaft with mutual TLS (native), Prowler in a virtualenv, CIS hardening role (kernel and firewall parts recorded as skipped inside containers), common role, selftest role; cross-node Kafka produce/consume over mTLS discovered through the bootstrap server.
 - Version mode: one node installed with `--versions latest` (Prowler resolved to the latest PyPI release, 5.55.0 at test time; components whose release page the sandbox could not reach kept their pinned version with a warning), the others pinned; the report shows the versions per node. The stable-tag filter refuses `-rc`, `-beta` and `-alpha` tags.
+- Log path: the Vector configs for the direct, Kafka and external-Kafka paths pass `vector validate` (Vector 0.51.1). A functional run of Vector + HAProxy + the real Kafka node over mutual TLS delivered syslog lines unchanged through topic `siem-logs` (consumer lag 0), refused a client without a certificate, and switched to the backup manager when the first one was stopped. The Kafka role creates `siem-logs` (12 partitions) on a fresh node. The Prometheus alert rules pass `promtool check rules`. The cloud source generator was checked with all 17 sources (well-formed `ossec.conf` block, credential files 0640); registering `cloud-logs` without `wazuh-server` is refused.
 - Static checks: `bash -n` and ShellCheck on every script, pyflakes on the Python code.
 
-Not tested in the sandbox (needs real VMs, systemd, kernel access or hosts blocked by the sandbox): Wazuh (packages.wazuh.com), Docker-based roles, Kubernetes, Suricata/Zeek capture, OpenBao, Keycloak, Velociraptor, Warpgate, OpenCanary, monitoring and all the phase 0/3/4/6 extras. Treat them as **beta** and run them in a lab first. Issues and pull requests with lab results are very welcome.
+Not tested in the sandbox (needs real VMs, systemd, kernel access or hosts blocked by the sandbox): Wazuh (packages.wazuh.com) including the cloud modules, ISM retention and S3 snapshots, Docker-based roles, Kubernetes, Suricata/Zeek capture, OpenBao, Keycloak, Velociraptor, Warpgate, OpenCanary, monitoring and all the phase 0/3/4/6 extras. Treat them as **beta** and run them in a lab first. Issues and pull requests with lab results are very welcome.
 
 ## Comparison with similar projects
 
@@ -430,6 +494,7 @@ A sample deployment report generated by the test run is in [docs/sample-report/]
 - RHEL/Rocky support; air-gapped mirrors.
 - Automatic Shuffle workflow creation, OIDC for Wazuh dashboard, Warpgate and MISP.
 - Real-host CI (Vagrant or cloud) for every role.
+- Dedicated cluster-manager indexer nodes and hot/warm tiers for the `large` preset.
 - GoPhish is included for completeness but its upstream has not released since 2022.
 
 ## Contributing, security and license

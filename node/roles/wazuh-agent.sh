@@ -16,7 +16,12 @@ s_repo() {
   apt_update
 }
 
-managers() { peers wazuh-server | awk '{printf "%s%s", (NR>1?",":""), $3}'; }
+# Every agent gets all managers (automatic failover), starting at a different one per host so agents spread
+# evenly across the managers without a load balancer.
+managers() {
+  peers wazuh-server | awk -v h="$(hostname -s | cksum | cut -d' ' -f1)" \
+    '{ip[NR]=$3} END {n=NR; if (!n) exit; s=h%n; for (i=0; i<n; i++) printf "%s%s", (i ? "," : ""), ip[(s+i)%n+1]}'
+}
 master_ip() { peers wazuh-server | awk '$1==1{print $3}'; }
 
 s_install() {

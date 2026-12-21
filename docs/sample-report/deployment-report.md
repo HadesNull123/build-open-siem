@@ -1,9 +1,9 @@
 # SIEM cluster deployment report `lab`
 
 - State: **COMPLETE** (Complete: every node and every integration flow passes)
-- Completed at: 2026-12-21 09:10:51 UTC
-- Report generated at: 2026-12-21 09:11:22 UTC
-- Internal CA fingerprint (SHA-256): `15:91:62:E3:6B:F0:69:EA:34:C1:A0:9E:26:87:79:D6:93:5C:BE:8E:79:DC:22:11:7A:28:FC:8C:9D:58:96:A4`
+- Completed at: 2026-12-21 09:31:16 UTC
+- Report generated at: 2026-12-21 09:34:18 UTC
+- Internal CA fingerprint (SHA-256): `E7:9B:D3:D8:1C:6A:DB:CA:9F:8D:2D:04:24:32:DE:1F:E4:3F:36:89:BB:FF:EB:25:0E:EB:94:0B:7F:0A:D9:AF`
 - **Warning:** node-prowler installed the latest stable releases found at install time instead of the pinned, tested versions. The exact versions are listed per node below.
 - This report contains no passwords, keys or tokens.
 
@@ -38,7 +38,7 @@ flowchart LR
 - Versions: pinned, tested (versions.env)
 - Hardening: not applied
 - Logs to SIEM: direct to Wazuh
-- Registered: 2026-12-21 09:07:11 UTC; finished: 2026-12-21 09:10:52 UTC
+- Registered: 2026-12-21 09:27:44 UTC; finished: 2026-12-21 09:31:16 UTC
 - Open ports: none
 
 | Node | Role | Status | Health checks |
@@ -57,7 +57,7 @@ Access details and versions:
 - Versions: latest stable releases at install time (UNTESTED)
 - Hardening: not applied
 - Logs to SIEM: direct to Wazuh
-- Registered: 2026-12-21 09:07:11 UTC; finished: 2026-12-21 09:10:51 UTC
+- Registered: 2026-12-21 09:27:44 UTC; finished: 2026-12-21 09:31:29 UTC
 - Open ports: none
 
 | Node | Role | Status | Health checks |
@@ -77,7 +77,7 @@ Access details and versions:
 - Versions: pinned, tested (versions.env)
 - Hardening: CIS Level 1
 - Logs to SIEM: direct to Wazuh
-- Registered: 2026-12-21 09:07:13 UTC; finished: 2026-12-21 09:11:13 UTC
+- Registered: 2026-12-21 09:27:45 UTC; finished: 2026-12-21 09:31:49 UTC
 - Open ports: 9092, 9093
 
 | Node | Role | Status | Health checks |
@@ -85,7 +85,7 @@ Access details and versions:
 | base-3 | common | healthy | ✔ service chrony is running<br>✔ service prometheus-node-exporter is running<br>✔ time sync (test_mode: the test machine cannot reach NTP, only checks that chronyd runs) |
 | harden-1 | hardening | healthy | ✔ sshd configuration valid (sshd -t)<br>✔ CIS SSH configuration in place<br>✔ CIS kernel parameters written<br>✔ CIS audit rules written<br>✔ automatic security updates enabled<br>✔ undo script present<br>✔ kernel/iptables part (test_mode: skipped inside a container) |
 | harden-post-1 | hardening-post | healthy | ✔ installer configuration directory readable by root only<br>✔ no world-writable files left in /etc, /opt<br>✔ Lynis measured after hardening |
-| kafka-1 | kafka | healthy | ✔ service kafka is running<br>✔ port 9092 is listening<br>✔ broker answers over mutual TLS<br>✔ KRaft quorum has a leader and 1 voters<br>✔ produce and consume on topic siem-healthcheck over mTLS (RF=1) |
+| kafka-1 | kafka | healthy | ✔ service kafka is running<br>✔ port 9092 is listening<br>✔ broker answers over mutual TLS<br>✔ KRaft quorum has a leader and 1 voters<br>✔ topic siem-logs exists<br>✔ produce and consume on topic siem-healthcheck over mTLS (RF=1) |
 
 Port checks from the bootstrap server: 9092 ok
 
@@ -99,8 +99,8 @@ Access details and versions:
 
 | Flow | From | To | Result | Detail |
 |---|---|---|---|---|
-| node-prowler -> Kafka (mTLS, discovered through the bootstrap server) | selftest | kafka | verified | node-prowler -> 172.17.0.3:9092: produced and read back SIEME2E60c3f45ffcc1 over mTLS |
-| node-selftest -> Kafka (mTLS, discovered through the bootstrap server) | selftest | kafka | verified | node-selftest -> 172.17.0.3:9092: produced and read back SIEME2Eedb8c215722c over mTLS |
+| node-prowler -> Kafka (mTLS, discovered through the bootstrap server) | selftest | kafka | verified | node-prowler -> 172.17.0.3:9092: produced and read back SIEME2Ea2ec3448ac10 over mTLS |
+| node-selftest -> Kafka (mTLS, discovered through the bootstrap server) | selftest | kafka | verified | node-selftest -> 172.17.0.3:9092: produced and read back SIEME2E3f878202a344 over mTLS |
 
 ## Lynis scores
 

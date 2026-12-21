@@ -24,6 +24,7 @@
 #   --forwarder NAME|direct   forwarder to go through (e.g. vector-1); direct = straight to Wazuh (default)
 #   --versions pinned|latest  pinned = tested versions from versions.env (default);
 #                    latest = newest stable release of each component at install time (UNTESTED)
+#   --sources a,b    optional log sources for cloud-logs / log-pipeline (e.g. gcp-pubsub,office365,syslog-plain)
 set -Eeuo pipefail
 umask 022
 
@@ -39,6 +40,8 @@ EXPORT_DEPLOY_MODE="__EXPORT_DEPLOY_MODE__"
 EXPORT_SHIP_LOGS="__EXPORT_SHIP_LOGS__"
 EXPORT_FORWARDER="__EXPORT_FORWARDER__"
 EXPORT_VERSIONS="__EXPORT_VERSIONS__"
+EXPORT_SOURCES="__EXPORT_SOURCES__"
+[[ "$EXPORT_SOURCES" == "__EXPORT_""SOURCES__" ]] && EXPORT_SOURCES=""
 [[ "$EXPORT_VERSIONS" == "__EXPORT_""VERSIONS__" ]] && EXPORT_VERSIONS=pinned
 [[ "$EXPORT_SHIP_LOGS" == "__EXPORT_""SHIP_LOGS__" ]] && EXPORT_SHIP_LOGS=ask
 [[ "$EXPORT_FORWARDER" == "__EXPORT_""FORWARDER__" ]] && EXPORT_FORWARDER=ask
@@ -49,7 +52,7 @@ EXPORT_VERSIONS="__EXPORT_VERSIONS__"
 ROLES_ARG="" YES=0 LIST=0 NO_WAIT=0 SKIP_OS=0 MY_IP="" MY_HOST=""
 SIEM_FORCE=0 SIEM_VERBOSE=0
 HARDEN="$EXPORT_HARDEN" CIS_LEVEL="$EXPORT_CIS_LEVEL" SSH_KEY_ONLY=0 DEPLOY_MODE="$EXPORT_DEPLOY_MODE"
-SHIP_LOGS="$EXPORT_SHIP_LOGS" FORWARDER="$EXPORT_FORWARDER" VERSIONS="$EXPORT_VERSIONS"
+SHIP_LOGS="$EXPORT_SHIP_LOGS" FORWARDER="$EXPORT_FORWARDER" VERSIONS="$EXPORT_VERSIONS" SOURCES="$EXPORT_SOURCES"
 while (($#)); do
   case "$1" in
     --role|--roles) ROLES_ARG="$2"; shift ;;
@@ -69,7 +72,8 @@ while (($#)); do
     --ship-logs) SHIP_LOGS="$2"; shift ;;
     --forwarder) FORWARDER="$2"; shift ;;
     --versions) VERSIONS="$2"; shift ;;
-    -h|--help) sed -n '2,31p' "$0" 2>/dev/null || true; exit 0 ;;
+    --sources) SOURCES="$2"; shift ;;
+    -h|--help) sed -n '2,32p' "$0" 2>/dev/null || true; exit 0 ;;
     *) echo "Unknown option: $1" >&2; exit 2 ;;
   esac
   shift
@@ -254,11 +258,11 @@ for r in d["roles"]:
     body="$(python3 -c 'import json,sys,socket
 print(json.dumps({"hostname":sys.argv[1],"ip":sys.argv[2],"os":sys.argv[3],
   "fqdn":socket.getfqdn(),"roles":[r for r in sys.argv[4].split(",") if r],
-  "deploy_mode":sys.argv[5], "versions":sys.argv[11],
+  "deploy_mode":sys.argv[5], "versions":sys.argv[11], "sources":[x for x in sys.argv[12].split(",") if x],
   "log_shipping":{"enabled":sys.argv[9]=="yes","via":sys.argv[10]},
   "hardening":{"enabled":sys.argv[6]=="yes","level":int(sys.argv[7]),"ssh_key_only":sys.argv[8]=="1"}}))' \
       "$MY_HOST" "$MY_IP" "$OS_DESC" "$ROLES_ARG" "$DEPLOY_MODE" "$HARDEN" "$CIS_LEVEL" "$SSH_KEY_ONLY" \
-      "$SHIP_LOGS" "$FORWARDER" "$VERSIONS")"
+      "$SHIP_LOGS" "$FORWARDER" "$VERSIONS" "$SOURCES")"
     REG="$(http_json POST /api/v1/register "$body")" || fail "Refused by the bootstrap server: $(detail <<<"$REG")"
     (umask 077; python3 -c 'import json,sys
 d=json.loads(sys.argv[1]); d["my_ip"]=sys.argv[2]; d["my_host"]=sys.argv[3]

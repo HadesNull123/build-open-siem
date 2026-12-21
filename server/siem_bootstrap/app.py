@@ -27,7 +27,7 @@ from fastapi.security import HTTPBasic, HTTPBasicCredentials
 
 from . import pki, vault
 from .config import (ALWAYS_IN_BUNDLE, DEFAULT_OPTIONS, DOCKER_ROLES, EXPORT_GROUPS, NODE_DIR,
-                     ROLE_BY_ID, ROLE_IDS, ROLES, SECRET_GROUPS, SECRET_SHARED, STATIC_DIR,
+                     ROLE_BY_ID, ROLE_IDS, ROLES, SECRET_GROUPS, SECRET_SHARED, SOURCES, STATIC_DIR,
                      WAZUH_ROLES)
 from .db import DB
 
@@ -476,6 +476,9 @@ def create_app(data_dir: Path, node_dir: Path = NODE_DIR, background: bool = Tru
                 final.append("velociraptor-client")
             if "wazuh-server" in final and "wazuh-agent" in final:
                 raise HTTPException(409, "Do not install the Wazuh agent on the same machine as the Wazuh manager")
+            if "cloud-logs" in final and "wazuh-server" not in final:
+                raise HTTPException(409, "cloud-logs runs on the Wazuh manager master: install it together with wazuh-server "
+                                         "on the first manager (--role wazuh-server,cloud-logs)")
             # Port clashes
             used: dict[int, str] = {}
             for r in final:
@@ -525,12 +528,13 @@ def create_app(data_dir: Path, node_dir: Path = NODE_DIR, background: bool = Tru
         open_ports = sorted({p for r in assigned for p in ROLE_BY_ID[r]["ports"]})
         log_shipping = {"enabled": ship, "via": via if ship else "none"}
         versions = "latest" if body.get("versions") == "latest" else "pinned"
+        sources = [x for x in (body.get("sources") or []) if x in SOURCES]
         db.meta_set(f"node_opts/{node_id}", {"deploy_mode": mode, "hardening": hard, "log_shipping": log_shipping,
-                                            "versions": versions})
+                                            "versions": versions, "sources": sources})
         db.event("info", f"Node {hostname} ({ip}) registered roles: {', '.join(final)}", node_id)
         return {"node_id": node_id, "node_token": token, "roles": assigned,
                 "deploy_mode": mode, "hardening": hard, "open_ports": open_ports, "log_shipping": log_shipping,
-                "versions": versions, "order": [r for r in ROLE_IDS if r in assigned], "options": opts,
+                "versions": versions, "sources": sources, "order": [r for r in ROLE_IDS if r in assigned], "options": opts,
                 "cluster_name": plan.get("cluster_name"), "bootstrap_url": plan["bootstrap_url"]}
 
     # ----------------------------------------------------------- node APIs
@@ -805,23 +809,28 @@ def create_app(data_dir: Path, node_dir: Path = NODE_DIR, background: bool = Tru
                  for r in ROLES if not r.get("auto") and not (r.get("test_only") and not opts.get("test_mode"))]
         n_fwd = plan["roles"].get("log-pipeline", 0)
         return {"roles": roles, "groups": EXPORT_GROUPS,
+                "sources": [{"id": k, "title": v["title"], "role": v["role"]} for k, v in SOURCES.items()],
                 "forwarders": [ROLE_BY_ID["log-pipeline"]["name"].format(n=i) for i in range(1, n_fwd + 1)]}
 
     @app.get("/ui/api/export/script", dependencies=[Depends(require_admin)])
     def ui_export_script(mode: str = "combined", roles: str = "", group: str = "", harden: str = "ask",
                          level: int = 1, deploy_mode: str = "auto", ship_logs: str = "yes",
-                         forwarder: str = "direct", versions: str = "pinned") -> Response:
+                         forwarder: str = "direct", versions: str = "pinned", sources: str = "") -> Response:
         data, filename, media = export_scripts(mode, roles, group, harden, level, deploy_mode, ship_logs, forwarder,
-                                               versions)
+                                               versions, sources)
         db.event("info", f"Admin exported script: {filename}")
         return Response(data, media_type=media,
                         headers={"Content-Disposition": f'attachment; filename="{filename}"'})
 
     def export_scripts(mode: str, roles: str, group: str, harden: str, level: int,
                        deploy_mode: str, ship_logs: str = "yes", forwarder: str = "direct",
-                       versions: str = "pinned") -> tuple[bytes, str, str]:
+                       versions: str = "pinned", sources: str = "") -> tuple[bytes, str, str]:
         if versions not in ("pinned", "latest"):
             raise HTTPException(400, "versions must be pinned or latest")
+        src = [x for x in sources.split(",") if x]
+        bad = [x for x in src if x not in SOURCES]
+        if bad:
+            raise HTTPException(400, f"Unknown log sources: {', '.join(bad)}")
         n_fwd = plan["roles"].get("log-pipeline", 0)
         fwd_names = [ROLE_BY_ID["log-pipeline"]["name"].format(n=i) for i in range(1, n_fwd + 1)]
         if ship_logs not in ("ask", "yes", "no") or (forwarder != "direct" and forwarder not in fwd_names):
@@ -858,7 +867,8 @@ def create_app(data_dir: Path, node_dir: Path = NODE_DIR, background: bool = Tru
                       .replace("__EXPORT_DEPLOY_MODE__", deploy_mode)
                       .replace("__EXPORT_SHIP_LOGS__", ship_logs)
                       .replace("__EXPORT_FORWARDER__", forwarder)
-                      .replace("__EXPORT_VERSIONS__", versions))
+                      .replace("__EXPORT_VERSIONS__", versions)
+                      .replace("__EXPORT_SOURCES__", ",".join(src)))
             b = build_bundle(node_dir, None if m == "all" else role_list)
             payload = base64.encodebytes(b).decode()
             return (script.rstrip("\n") + "\nexit 0\n__SIEM_BUNDLE_BELOW__\n" + payload).encode()

@@ -25,13 +25,35 @@ json.dump(t, open("/etc/prometheus/targets/nodes.json","w"), indent=2)'
 global:
   scrape_interval: 30s
   evaluation_interval: 30s
+rule_files: ["/etc/prometheus/rules/*.yml"]
 scrape_configs:
   - job_name: prometheus
     static_configs: [{targets: ["127.0.0.1:9090"]}]
   - job_name: siem-nodes
     file_sd_configs: [{files: ["/etc/prometheus/targets/*.json"]}]
 YAML
-  chown -R prometheus:prometheus /etc/prometheus/targets
+  # Disk alert: fires when any node's filesystem is above the plan's disk_alert_percent.
+  local pct; pct="$(plan_opt disk_alert_percent)"; pct="${pct:-75}"
+  mkdir -p /etc/prometheus/rules
+  cat >/etc/prometheus/rules/siem.yml <<YAML
+groups:
+  - name: siem
+    rules:
+      - alert: DiskUsageHigh
+        expr: (1 - node_filesystem_avail_bytes{fstype!~"tmpfs|overlay|squashfs"} / node_filesystem_size_bytes{fstype!~"tmpfs|overlay|squashfs"}) * 100 > ${pct}
+        for: 10m
+        labels: {severity: warning}
+        annotations:
+          summary: "Disk above ${pct}% on {{ \$labels.hostname }} ({{ \$labels.mountpoint }})"
+      - alert: NodeDown
+        expr: up{job="siem-nodes"} == 0
+        for: 5m
+        labels: {severity: critical}
+        annotations:
+          summary: "Node exporter unreachable on {{ \$labels.hostname }}"
+YAML
+  promtool check rules /etc/prometheus/rules/siem.yml
+  chown -R prometheus:prometheus /etc/prometheus/targets /etc/prometheus/rules
   promtool check config /etc/prometheus/prometheus.yml
   svc_start prometheus
   wait_port 9090 60

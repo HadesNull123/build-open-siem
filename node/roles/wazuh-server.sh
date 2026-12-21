@@ -128,9 +128,10 @@ XML
 has_role_planned() { [[ "$(planned_count "$1")" != 0 ]]; }
 
 s_integrations() {
-  [[ "$(role_ordinal wazuh-server)" == 1 ]] || { echo "Integrations are configured on the master"; return 0; }
-  local changed=0
-  # Wazuh -> DFIR-IRIS: alerts of level >= 10 become alerts in IRIS
+  local changed=0 master=0
+  [[ "$(role_ordinal wazuh-server)" == 1 ]] && master=1
+  # Wazuh -> DFIR-IRIS on EVERY manager: each manager raises the alerts of its own agents, and integrations
+  # in ossec.conf are not synchronised by the Wazuh cluster.
   if has_role_planned dfir-iris; then
     local iris key
     iris="$(kv_wait integration/iris_url 21600)"
@@ -184,8 +185,9 @@ PY
 XML
     changed=1
   fi
-  # MISP -> Wazuh: sync IOCs (IPs) into a CDB list every hour
-  if has_role_planned misp; then
+  # MISP -> Wazuh: sync IOCs (IPs) into a CDB list every hour, on the master only
+  # (the Wazuh cluster copies etc/lists from the master to the workers).
+  if ((master)) && has_role_planned misp; then
     local misp mkey
     misp="$(kv_wait integration/misp_url 21600)"
     mkey="$(need_secret misp/api_key)"
@@ -210,9 +212,9 @@ SH
     /usr/local/sbin/siem-misp-sync || warn "The first MISP sync failed, cron will retry"
   fi
   # Shuffle: Wazuh has a built-in "shuffle" integration; it needs the webhook URL of a workflow created by the operator
-  if has_role_planned shuffle; then
+  if ((master)) && has_role_planned shuffle; then
     integration "Wazuh -> Shuffle (webhook)" wazuh-server shuffle manual \
-      "Create a workflow with a Webhook trigger in Shuffle, then add <integration><name>shuffle</name><hook_url>URL</hook_url><level>10</level><alert_format>json</alert_format></integration> to ossec.conf on wazuh-1"
+      "Create a workflow with a Webhook trigger in Shuffle, then add <integration><name>shuffle</name><hook_url>URL</hook_url><level>10</level><alert_format>json</alert_format></integration> to ossec.conf on every manager"
   fi
   ((changed)) && svc_start wazuh-manager
   return 0
