@@ -1,0 +1,503 @@
+#!/usr/bin/env python3
+"""siemctl: công cụ quản trị máy chủ chung (bootstrap).
+
+  siemctl init      Tạo CA, mật khẩu cài đặt, mật khẩu web, kế hoạch cụm
+  siemctl serve     Chạy API + web theo dõi (HTTPS)
+  siemctl unlock    Mở khoá máy chủ đang chờ passphrase (dùng khi chạy trong Docker)
+  siemctl status    Xem tiến độ trên dòng lệnh
+  siemctl show-install   In lại lệnh curl để chạy trên các node
+  siemctl reset-password install|admin|viewer   Đổi mật khẩu cài đặt hoặc mật khẩu web
+  siemctl export-scripts  Xuất script cài cho từng hệ thống, gộp nhiều hệ thống, hoặc all-in-one
+  siemctl export    Xuất gói bàn giao đã mã hoá (secret, CA, inventory, nhật ký)
+  siemctl wipe      Xoá sạch dữ liệu máy chủ chung sau khi đã xuất bàn giao
+"""
+from __future__ import annotations
+
+import argparse
+import getpass
+import io
+import json
+import os
+import shutil
+import socket
+import sys
+import tarfile
+import time
+from pathlib import Path
+from urllib.parse import urlparse
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from siem_bootstrap import pki  # noqa: E402
+from siem_bootstrap.config import (DATA_DIR, DEFAULT_OPTIONS, PRESETS, ROLE_BY_ID,  # noqa: E402
+                                   ROLES)
+from siem_bootstrap.db import DB  # noqa: E402
+from siem_bootstrap import vault  # noqa: E402
+
+
+def vault_passphrase(a: argparse.Namespace, confirm: bool = False) -> str:
+    """Passphrase bảo vệ mọi secret trên máy chủ chung. Không bao giờ ghi ra đĩa."""
+    path = getattr(a, "passphrase_file", None) or os.environ.get("SIEM_VAULT_PASSPHRASE_FILE")
+    if path == "-":
+        pw = sys.stdin.read().strip()
+    elif path:
+        pw = Path(path).read_text().strip()
+        if getattr(a, "delete_passphrase_file", False):
+            Path(path).unlink()
+    else:
+        pw = getpass.getpass("Vault passphrase (bảo vệ secret trên máy chủ chung): ")
+        if confirm and getpass.getpass("Nhập lại: ") != pw:
+            sys.exit("Hai lần nhập không khớp")
+    if len(pw) < 16:
+        sys.exit("Passphrase phải dài ít nhất 16 ký tự")
+    return pw
+
+
+def detect_ip() -> str:
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.connect(("10.255.255.255", 1))
+        ip = s.getsockname()[0]
+        s.close()
+        return ip
+    except OSError:
+        return "127.0.0.1"
+
+
+def ask(prompt: str, default: str = "") -> str:
+    v = input(f"{prompt} [{default}]: ").strip()
+    return v or default
+
+
+def write_secret_file(path: Path, data: bytes) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "wb") as f:
+        f.write(data)
+
+
+def cmd_init(a: argparse.Namespace) -> None:
+    data = Path(a.data)
+    if (data / "plan.json").exists() and not a.force:
+        sys.exit(f"Đã có dữ liệu ở {data}. Dùng --force nếu muốn tạo lại từ đầu (mất toàn bộ trạng thái cũ).")
+    if a.force and data.exists():
+        shutil.rmtree(data)
+    data.mkdir(parents=True, exist_ok=True)
+    os.chmod(data, 0o700)
+
+    interactive = not a.yes
+    url = a.url or (ask("Địa chỉ mà các node dùng để gọi máy chủ chung",
+                        f"https://{detect_ip()}:8443") if interactive else f"https://{detect_ip()}:8443")
+    u = urlparse(url)
+    if u.scheme != "https" or not u.hostname:
+        sys.exit("URL phải dạng https://IP-hoặc-tên:cổng")
+    name = a.name or (ask("Tên cụm", "siem") if interactive else "siem")
+
+    if a.plan:
+        plan = json.loads(Path(a.plan).read_text())
+        plan.setdefault("roles", {})
+    else:
+        preset = a.preset or (ask(f"Mẫu kế hoạch ({'/'.join(PRESETS)})", "small") if interactive else "small")
+        if preset not in PRESETS:
+            sys.exit(f"Mẫu không hợp lệ: {preset}")
+        roles = dict(PRESETS[preset])
+        if interactive:
+            print("\nNhập số máy cho từng vai trò (Enter để giữ mặc định, 0 để bỏ):")
+            for r in ROLES:
+                if r.get("test_only") or r["id"] == "wazuh-agent":
+                    continue
+                v = ask(f"  {r['id']:16s} {r['title']}", str(roles.get(r["id"], 0)))
+                roles[r["id"]] = int(v)
+        plan = {"roles": {k: v for k, v in roles.items() if v > 0}, "preset": preset}
+    opts = dict(DEFAULT_OPTIONS)
+    opts.update(plan.get("options", {}))
+    if a.test_mode:
+        opts["test_mode"] = True
+        opts["agent_on_all_nodes"] = False
+        plan["roles"].setdefault("selftest", 3)
+    if interactive and not a.plan:
+        opts["trusted_cidr"] = ask("Dải IP được gửi syslog vào Wazuh manager", opts["trusted_cidr"])
+        ntp = ask("Máy chủ NTP nội bộ (cách nhau dấu phẩy, để trống = mặc định)", "")
+        opts["ntp_servers"] = [x.strip() for x in ntp.split(",") if x.strip()]
+        opts["agent_on_all_nodes"] = ask("Cài Wazuh agent lên mọi máy (y/n)", "y").lower().startswith("y")
+    for k in plan["roles"]:
+        if k not in ROLE_BY_ID:
+            sys.exit(f"Vai trò không tồn tại trong kế hoạch: {k}")
+    plan.update({"cluster_name": name, "bootstrap_url": url.rstrip("/"), "options": opts,
+                 "created_at": time.time()})
+
+    passphrase = vault_passphrase(a, confirm=True)
+    # PKI: khoá riêng chỉ lưu dạng đã mã hoá bằng passphrase
+    ca_crt, ca_key = pki.create_ca(name)
+    host = u.hostname
+    ips = [host] if host.replace(".", "").isdigit() else []
+    dns = [] if ips else [host]
+    dns += [socket.gethostname(), "localhost"]
+    srv_crt, srv_key = pki.issue_cert(ca_crt, ca_key, host, dns, ips + ["127.0.0.1"])
+    write_secret_file(data / "pki" / "ca.crt", ca_crt)
+    write_secret_file(data / "pki" / "ca.key.enc", pki.encrypt_key_pem(ca_key, passphrase))
+    write_secret_file(data / "pki" / "server.crt", srv_crt + ca_crt)
+    write_secret_file(data / "pki" / "server.key.enc", pki.encrypt_key_pem(srv_key, passphrase))
+    del ca_key, srv_key
+    write_secret_file(data / "plan.json", json.dumps(plan, indent=2, ensure_ascii=False).encode())
+
+    install_pw = pki.gen_install_password()
+    admin_pw = pki.gen_password(20)
+    viewer_pw = pki.gen_password(20)
+    admin_user = a.admin_user or pki.gen_username("admin")
+    viewer_user = pki.gen_username("viewer")
+    salt = vault.new_salt()
+    key = vault.derive_key(passphrase, salt)
+    db = DB(data / "state.db", key=key)
+    os.chmod(data / "state.db", 0o600)
+    db.meta_set("vault_salt", salt.hex())
+    db.meta_set("vault_check", vault.make_check(key).hex())
+    db.meta_set("install_token_hash", pki.hash_secret(install_pw))
+    db.meta_set("install_token_expires", time.time() + a.token_ttl_hours * 3600)
+    db.meta_set("admin_username", admin_user)
+    db.meta_set("viewer_username", viewer_user)
+    db.meta_set("admin_password_hash", pki.hash_secret(admin_pw))
+    db.meta_set("viewer_password_hash", pki.hash_secret(viewer_pw))
+    db.meta_set("ca_fingerprint", pki.cert_fingerprint(ca_crt))
+    # Secret dùng chung cho mọi node: mật khẩu đăng ký agent Wazuh
+    db.secret_put("common/wazuh_enrollment_password", pki.gen_password(32).encode(), "bootstrap")
+    db.event("info", f"Khởi tạo cụm {name}, kế hoạch: {json.dumps(plan['roles'], ensure_ascii=False)}")
+
+    from siem_bootstrap.app import install_commands
+    cmds = install_commands(plan["bootstrap_url"], pki.spki_pin(srv_crt))
+    print("\n" + "=" * 72)
+    print(f"Đã khởi tạo cụm '{name}' tại {data}")
+    print(f"Kế hoạch: {json.dumps(plan['roles'], ensure_ascii=False)}")
+    print(f"\nMẬT KHẨU CÀI ĐẶT (nhập trên từng node khi cài, chỉ hiện một lần, hết hạn sau {a.token_ttl_hours} giờ):")
+    print(f"    {install_pw}")
+    print("\nTRANG WEB THEO DÕI (chỉ hiện một lần, máy chủ chỉ giữ bản băm):")
+    print(f"    {plan['bootstrap_url']}/login")
+    print(f"    Quản trị (toàn quyền): user {admin_user}   mật khẩu {admin_pw}")
+    print(f"    Chỉ xem              : user {viewer_user}   mật khẩu {viewer_pw}")
+    print(f"\nVân tay CA: {pki.cert_fingerprint(ca_crt)}")
+    if not os.environ.get("SIEM_IN_DOCKER"):
+        print("\nChạy máy chủ chung:  sudo siemctl serve   (hoặc systemctl start siem-bootstrap)")
+    print("\nLệnh chạy trên mỗi node:")
+    print(f"    {cmds['download_then_run']}")
+    print("=" * 72)
+    print("Lưu các mật khẩu trên vào nơi an toàn. Mất thì dùng: siemctl reset-password install|admin|viewer")
+
+
+def cmd_serve(a: argparse.Namespace) -> None:
+    import uvicorn
+
+    from siem_bootstrap.app import create_app
+    from siem_bootstrap.app import load_plan
+    data = Path(a.data)
+    plan = load_plan(data)
+    u = urlparse(plan["bootstrap_url"])
+    port = a.port or u.port or 8443
+    if a.wait_unlock:
+        wait_file = Path(a.wait_unlock)
+        print("Máy chủ đang khoá, chờ passphrase. Chạy: docker exec -it siem-bootstrap siemctl unlock", flush=True)
+        while not wait_file.exists():
+            time.sleep(1)
+        time.sleep(0.2)
+        a.passphrase_file, a.delete_passphrase_file = str(wait_file), True
+    passphrase = vault_passphrase(a)
+    try:
+        app = create_app(data, passphrase=passphrase)
+    except ValueError as e:
+        sys.exit(str(e))
+    print(f"Máy chủ chung chạy tại {plan['bootstrap_url']} (lắng nghe {a.host}:{port})")
+    uvicorn.run(app, host=a.host, port=port, ssl_certfile=str(data / "pki" / "server.crt"),
+                ssl_keyfile=str(data / "pki" / "server.key.enc"), ssl_keyfile_password=passphrase,
+                log_level=a.log_level,
+                proxy_headers=False, server_header=False)
+
+
+def cmd_unlock(a: argparse.Namespace) -> None:
+    """Kiểm tra passphrase rồi ghi vào file tạm trên tmpfs để tiến trình serve đọc một lần và xoá."""
+    from siem_bootstrap.app import unlock
+    pw = vault_passphrase(a)
+    db = DB(Path(a.data) / "state.db")
+    try:
+        unlock(db, pw)
+    except ValueError as e:
+        sys.exit(str(e))
+    target = Path(a.target)
+    tmp = target.with_name(target.name + ".tmp")
+    write_secret_file(tmp, pw.encode())
+    tmp.rename(target)
+    for _ in range(30):
+        if not target.exists():
+            print("Đã mở khoá máy chủ chung.")
+            return
+        time.sleep(1)
+    sys.exit("Máy chủ chưa đọc passphrase sau 30 giây: kiểm tra 'siemctl serve --wait-unlock' có đang chạy không")
+
+
+def _state(data: Path, passphrase: str | None = None) -> tuple:
+    from siem_bootstrap.app import create_app
+    try:
+        app = create_app(data, background=False, passphrase=passphrase)
+    except ValueError as e:
+        sys.exit(str(e))
+    return app, app.state.compute_state()
+
+
+def cmd_status(a: argparse.Namespace) -> None:
+    app, st = _state(Path(a.data))
+    if a.json:
+        print(json.dumps(st, indent=2, ensure_ascii=False, default=str))
+        return
+    print(f"Cụm {st['cluster_name']}: {st['state']}")
+    if st["missing"]:
+        print("  Còn thiếu: " + ", ".join(st["missing"]))
+    for s in st["summary"]:
+        print(f"  {s['role']:16s} kế hoạch {s['planned']:>2}  đã đăng ký {s['registered']:>2}  đạt {s['healthy']:>2}")
+    for n in st["nodes"]:
+        mark = "OK " if n["ok"] else "..."
+        print(f"[{mark}] {n['hostname']} ({n['ip']})")
+        for r in n["roles"]:
+            bad = [c["name"] for c in r["checks"] if not c["ok"]]
+            extra = f"  chưa đạt: {', '.join(bad)}" if bad else ""
+            print(f"       {r['name']:14s} {r['role']:16s} {r['status']:10s} {r['progress']:>3}% {r['step'] or ''}{extra}")
+        for p in n["ports"]:
+            if not p["ok"]:
+                print(f"       cổng {p['port']}: {p['detail']}")
+    sys.exit(0 if st["state"] == "COMPLETE" else 2)
+
+
+def cmd_show_install(a: argparse.Namespace) -> None:
+    from siem_bootstrap.app import install_commands, load_plan
+    data = Path(a.data)
+    plan = load_plan(data)
+    pin = pki.spki_pin((data / "pki" / "server.crt").read_bytes())
+    for k, v in install_commands(plan["bootstrap_url"], pin).items():
+        print(f"{k}:\n    {v}\n")
+
+
+def cmd_reset_password(a: argparse.Namespace) -> None:
+    db = DB(Path(a.data) / "state.db")
+    if a.which == "install":
+        pw = pki.gen_install_password()
+        db.meta_set("install_token_hash", pki.hash_secret(pw))
+        db.meta_set("install_token_expires", time.time() + 72 * 3600)
+    else:
+        pw = pki.gen_password(20)
+        db.meta_set(f"{a.which}_password_hash", pki.hash_secret(pw))
+        print(f"Tên đăng nhập {a.which}: {db.meta_get(f'{a.which}_username') or a.which}")
+    db.event("warn", f"Đổi mật khẩu {a.which}")
+    print(f"Mật khẩu {a.which} mới: {pw}")
+    print("Nếu máy chủ đang chạy thì mật khẩu mới có hiệu lực ngay.")
+
+
+def _passphrase(a: argparse.Namespace) -> str:
+    if a.export_passphrase_file:
+        return Path(a.export_passphrase_file).read_text().strip()
+    p1 = getpass.getpass("Đặt passphrase cho gói bàn giao (ít nhất 16 ký tự): ")
+    p2 = getpass.getpass("Nhập lại: ")
+    if p1 != p2:
+        sys.exit("Hai lần nhập không khớp")
+    if len(p1) < 16:
+        sys.exit("Passphrase quá ngắn")
+    return p1
+
+
+def openssl_enc(data: bytes, passphrase: str, iterations: int = 600000) -> bytes:
+    """Mã hoá giống hệt 'openssl enc -aes-256-cbc -pbkdf2 -iter 600000 -salt' (giải mã được bằng openssl),
+    nhưng không cần lệnh openssl trên máy chủ."""
+    from cryptography.hazmat.primitives import hashes, padding
+    from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+    from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
+    salt = os.urandom(8)
+    km = PBKDF2HMAC(hashes.SHA256(), 48, salt, iterations).derive(passphrase.encode())
+    padder = padding.PKCS7(128).padder()
+    enc = Cipher(algorithms.AES(km[:32]), modes.CBC(km[32:])).encryptor()
+    return b"Salted__" + salt + enc.update(padder.update(data) + padder.finalize()) + enc.finalize()
+
+
+def cmd_export(a: argparse.Namespace) -> None:
+    data = Path(a.data)
+    app, st = _state(data, vault_passphrase(a))
+    if st["state"] != "COMPLETE" and not a.force:
+        sys.exit(f"Cụm chưa hoàn tất (trạng thái {st['state']}). Dùng --force nếu vẫn muốn xuất.")
+    db: DB = app.state.db
+    passphrase = _passphrase(a)
+    buf = io.BytesIO()
+
+    def add(tar: tarfile.TarFile, name: str, content: bytes) -> None:
+        ti = tarfile.TarInfo(name)
+        ti.size, ti.mtime, ti.mode = len(content), int(time.time()), 0o600
+        tar.addfile(ti, io.BytesIO(content))
+
+    inv = app.state.build_inventory()
+    with tarfile.open(fileobj=buf, mode="w:gz") as tar:
+        root = f"siem-handover-{st['cluster_name']}"
+        add(tar, f"{root}/inventory.json", json.dumps(inv, indent=2, ensure_ascii=False).encode())
+        add(tar, f"{root}/state.json", json.dumps(st, indent=2, ensure_ascii=False, default=str).encode())
+        add(tar, f"{root}/plan.json", (data / "plan.json").read_bytes())
+        lines = []
+        for e in db.q("SELECT e.*, n.hostname FROM events e LEFT JOIN nodes n ON n.id=e.node_id ORDER BY e.id"):
+            ts = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(e["ts"]))
+            lines.append(f"{ts} [{e['level']}] {e['hostname'] or '-'} {e['role'] or '-'} "
+                         f"{e['step'] or '-'}: {e['message']}")
+        add(tar, f"{root}/events.log", ("\n".join(lines) + "\n").encode())
+        for s in db.q("SELECT name, value FROM secrets ORDER BY name"):
+            add(tar, f"{root}/secrets/{s['name']}", bytes(s["value"]))
+        add(tar, f"{root}/pki/ca.crt", (data / "pki" / "ca.crt").read_bytes())
+        add(tar, f"{root}/pki/ca.key.enc", (data / "pki" / "ca.key.enc").read_bytes())
+        certs = "".join(f"# node {c['node_id']} {c['common_name']}\n{c['cert_pem']}"
+                        for c in db.q("SELECT * FROM certs ORDER BY id"))
+        add(tar, f"{root}/pki/issued-certs.pem", certs.encode())
+        add(tar, f"{root}/README-BAN-GIAO.txt", HANDOVER_README.encode())
+        from siem_bootstrap import report
+        md, page = report.generate(app)
+        add(tar, f"{root}/deployment-report.md", md.encode())
+        add(tar, f"{root}/deployment-report.html", page.encode())
+    out = Path(a.out)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    write_secret_file(out, openssl_enc(buf.getvalue(), passphrase))
+    os.chmod(out, 0o600)
+    inv_path = out.with_name(out.name.replace(".tar.gz.enc", "") + "-inventory.json")
+    inv_path.write_text(json.dumps(inv, indent=2, ensure_ascii=False))
+    # Báo cáo triển khai không chứa secret: để ngoài gói mã hoá, đọc được ngay
+    from siem_bootstrap import report
+    md, page = report.generate(app)
+    out.with_name(inv_path.name.replace("-inventory.json", "-report.md")).write_text(md)
+    out.with_name(inv_path.name.replace("-inventory.json", "-report.html")).write_text(page)
+    db.event("ok", f"Đã xuất gói bàn giao {out.name}")
+    print(f"Inventory (không chứa secret): {inv_path}")
+    print(f"Đã xuất: {out}")
+    print("Giải mã: openssl enc -d -aes-256-cbc -pbkdf2 -iter 600000 -in "
+          f"{out.name} -out handover.tar.gz && tar xzf handover.tar.gz")
+
+
+HANDOVER_README = """GÓI BÀN GIAO CỤM SIEM
+======================
+inventory.json   Danh sách máy, vai trò, tên node trong cụm, cổng, thông tin công khai.
+state.json       Trạng thái và kết quả kiểm tra sức khoẻ lúc xuất.
+events.log       Toàn bộ nhật ký cài đặt.
+secrets/         Mọi mật khẩu và khoá do bộ cài sinh ra:
+  common/wazuh_enrollment_password   mật khẩu đăng ký Wazuh agent
+  wazuh/wazuh-install-files.tar      chứng chỉ Wazuh và wazuh-passwords.txt (mật khẩu admin dashboard)
+  openbao/init.json                  KHOÁ UNSEAL + ROOT TOKEN của OpenBao: tách cho 3 người giữ rồi xoá bản này
+  velociraptor/client.config.yaml    cấu hình để cài client Velociraptor
+  <vai trò>/...                      mật khẩu quản trị từng thành phần
+pki/ca.key.enc   Khoá CA nội bộ (mã hoá bằng vault passphrase): cần khi cấp thêm chứng chỉ. Cất offline.
+
+Việc nên làm ngay:
+ 1. Đổi mật khẩu quản trị của từng giao diện web sau lần đăng nhập đầu.
+ 2. Tách khoá unseal OpenBao cho nhiều người giữ, thu hồi root token sau khi tạo tài khoản quản trị.
+ 3. Cất gói này ở nơi lưu trữ offline có mã hoá; không để trên máy trong cụm.
+"""
+
+
+def cmd_export_scripts(a: argparse.Namespace) -> None:
+    app, _ = _state(Path(a.data))
+    data, name, _media = app.state.export_scripts(a.mode, a.roles or "", a.group or "", a.harden,
+                                                  a.cis_level, a.deploy_mode, a.ship_logs, a.forwarder)
+    out = Path(a.out_dir) / name
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_bytes(data)
+    os.chmod(out, 0o750)
+    print(f"Đã xuất: {out}")
+
+
+def cmd_report(a: argparse.Namespace) -> None:
+    app, _ = _state(Path(a.data))
+    from siem_bootstrap import report
+    md, page = report.generate(app)
+    out = Path(a.out_dir)
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "deployment-report.md").write_text(md)
+    (out / "deployment-report.html").write_text(page)
+    print(f"Đã ghi {out}/deployment-report.md và .html")
+
+
+def cmd_wipe(a: argparse.Namespace) -> None:
+    data = Path(a.data)
+    plan = json.loads((data / "plan.json").read_text())
+    name = plan.get("cluster_name")
+    if not a.yes:
+        v = input(f"Gõ tên cụm '{name}' để xoá vĩnh viễn {data}: ")
+        if v != name:
+            sys.exit("Huỷ")
+    for p in sorted(data.rglob("*"), reverse=True):
+        if p.is_file():
+            try:
+                size = p.stat().st_size
+                with open(p, "r+b") as f:
+                    f.write(os.urandom(min(size, 64 * 1024 * 1024)))
+            except OSError:
+                pass
+            p.unlink()
+        elif p.is_dir():
+            p.rmdir()
+    data.rmdir()
+    print(f"Đã xoá {data}. Có thể tắt và xoá máy chủ chung.")
+
+
+def main() -> None:
+    os.umask(0o077)   # mọi file siemctl tạo (bàn giao, báo cáo, script) chỉ root/người chạy đọc được
+    ap = argparse.ArgumentParser(prog="siemctl", description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--data", default=str(DATA_DIR), help="thư mục dữ liệu (mặc định %(default)s)")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    p = sub.add_parser("init")
+    p.add_argument("--url")
+    p.add_argument("--name")
+    p.add_argument("--preset", choices=list(PRESETS))
+    p.add_argument("--plan", help="file plan.json tự soạn")
+    p.add_argument("--yes", action="store_true", help="không hỏi, dùng mặc định")
+    p.add_argument("--force", action="store_true")
+    p.add_argument("--test-mode", action="store_true", help="bật vai trò selftest để thử luồng")
+    p.add_argument("--token-ttl-hours", type=int, default=72, help="mật khẩu cài đặt hết hạn sau số giờ này")
+    p.add_argument("--passphrase-file", help="đọc vault passphrase từ file (thay vì hỏi)")
+    p.add_argument("--admin-user", help="tên đăng nhập quản trị (mặc định sinh ngẫu nhiên)")
+    p.set_defaults(fn=cmd_init)
+    p = sub.add_parser("serve")
+    p.add_argument("--host", default="0.0.0.0")
+    p.add_argument("--port", type=int)
+    p.add_argument("--log-level", default="warning")
+    p.add_argument("--passphrase-file", help="đọc vault passphrase từ file")
+    p.add_argument("--delete-passphrase-file", action="store_true", help="xoá file passphrase sau khi đọc")
+    p.add_argument("--wait-unlock", metavar="FILE", help="chờ 'siemctl unlock' ghi passphrase vào FILE (tmpfs)")
+    p.set_defaults(fn=cmd_serve)
+    p = sub.add_parser("unlock", help="đưa vault passphrase cho máy chủ đang chờ (Docker)")
+    p.add_argument("--passphrase-file", help="đọc passphrase từ file, - hoặc /dev/stdin")
+    p.add_argument("--target", default=os.environ.get("SIEM_UNLOCK_FILE", "/run/siem/vault.pass"))
+    p.set_defaults(fn=cmd_unlock)
+    p = sub.add_parser("status")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(fn=cmd_status)
+    p = sub.add_parser("show-install")
+    p.set_defaults(fn=cmd_show_install)
+    p = sub.add_parser("reset-password")
+    p.add_argument("which", choices=["install", "admin", "viewer"])
+    p.set_defaults(fn=cmd_reset_password)
+    p = sub.add_parser("export")
+    p.add_argument("--out", default=f"siem-handover-{time.strftime('%Y%m%d-%H%M%S')}.tar.gz.enc")
+    p.add_argument("--passphrase-file", help="file chứa vault passphrase")
+    p.add_argument("--export-passphrase-file", help="file chứa passphrase mã hoá gói bàn giao")
+    p.add_argument("--force", action="store_true")
+    p.set_defaults(fn=cmd_export)
+    p = sub.add_parser("export-scripts", help="xuất script cài: từng vai trò, gộp nhiều vai trò, hoặc all-in-one")
+    p.add_argument("--mode", choices=["single", "combined", "all"], default="combined")
+    p.add_argument("--roles", help="danh sách vai trò, cách nhau dấu phẩy")
+    p.add_argument("--group", help="nhóm có sẵn, ví dụ wazuh-all-in-one")
+    p.add_argument("--harden", choices=["ask", "yes", "no"], default="ask")
+    p.add_argument("--cis-level", type=int, choices=[1, 2], default=1)
+    p.add_argument("--deploy-mode", choices=["auto", "native", "docker"], default="auto")
+    p.add_argument("--ship-logs", choices=["ask", "yes", "no"], default="yes", help="đẩy log của node về SIEM")
+    p.add_argument("--forwarder", default="direct", help="direct (thẳng về Wazuh) hoặc tên forwarder, vd vector-1")
+    p.add_argument("--out-dir", default=".")
+    p.set_defaults(fn=cmd_export_scripts)
+    p = sub.add_parser("report", help="sinh báo cáo triển khai (Markdown + HTML, không chứa secret)")
+    p.add_argument("--out-dir", default=".")
+    p.set_defaults(fn=cmd_report)
+    p = sub.add_parser("wipe")
+    p.add_argument("--yes", action="store_true")
+    p.set_defaults(fn=cmd_wipe)
+    a = ap.parse_args()
+    a.fn(a)
+
+
+if __name__ == "__main__":
+    main()

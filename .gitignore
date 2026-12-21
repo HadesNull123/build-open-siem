@@ -1,0 +1,24 @@
+# Never commit runtime state, secrets, keys or generated handover packages
+/var/
+state.db*
+*.db
+*.pem
+*.key
+*.key.enc
+*.crt
+*.p12
+*.jks
+*.pass
+*token*
+!node/roles/*.sh
+siem-handover-*
+*-install-*.sh
+*-install-scripts.tar.gz
+reports/
+__pycache__/
+*.pyc
+.venv/
+venv/
+.task-notes/
+*.enc
+exports/

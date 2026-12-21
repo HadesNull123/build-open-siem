@@ -1,0 +1,228 @@
+#!/usr/bin/env bash
+# Cài các thành phần bảo mật lên một cụm Kubernetes bằng Helm, chạy từ máy có kubectl tới cụm:
+#   Falco (eBPF) + Falcosidekick gửi sự kiện về Wazuh qua syslog, Kyverno + bộ chính sách Pod Security
+#   ở chế độ Audit, Trivy Operator, Velero (nếu có object storage), Wazuh agent dạng DaemonSet.
+# Biến tuỳ chọn khi chạy install.sh: SIEM_KUBECONFIG, SIEM_K8S_CLUSTER_NAME,
+#   SIEM_VELERO_S3_URL SIEM_VELERO_BUCKET SIEM_VELERO_REGION SIEM_VELERO_KEY SIEM_VELERO_SECRET
+# shellcheck disable=SC2034
+STEPS=(kubeconfig helm repos wait_manager falco kyverno trivy kubescape tetragon velero wazuh_agent)
+
+kc() { kubectl --kubeconfig "$(cat "$SIEM_STATE/k8s/kubeconfig")" "$@"; }
+hm() { helm --kubeconfig "$(cat "$SIEM_STATE/k8s/kubeconfig")" "$@"; }
+
+s_kubeconfig() {
+  local k="${SIEM_KUBECONFIG:-}"
+  for c in "$k" /root/.kube/config /etc/rancher/k3s/k3s.yaml /etc/kubernetes/admin.conf; do
+    [[ -n "$c" && -s "$c" ]] && { k="$c"; break; }
+  done
+  [[ -s "$k" ]] || die "Không thấy kubeconfig. Đặt SIEM_KUBECONFIG=/đường/dẫn rồi chạy lại."
+  command -v kubectl >/dev/null || die "Máy này chưa có kubectl"
+  echo "$k" >"$SIEM_STATE/k8s/kubeconfig"
+  kc cluster-info
+  echo "${SIEM_K8S_CLUSTER_NAME:-$(kc config current-context)}" >"$SIEM_STATE/k8s/cluster"
+}
+
+s_helm() {
+  if ! command -v helm >/dev/null || ! helm version --short | grep -q "v${HELM_VERSION%%.*}"; then
+    download "$HELM_URL" /tmp/helm.tgz "${HELM_URL}.sha256sum"
+    tar xzf /tmp/helm.tgz -C /tmp linux-amd64/helm
+    install -m 755 /tmp/linux-amd64/helm /usr/local/bin/helm
+    rm -rf /tmp/helm.tgz /tmp/linux-amd64
+  fi
+  helm version --short
+}
+
+s_repos() {
+  hm repo add falcosecurity https://falcosecurity.github.io/charts --force-update
+  hm repo add kyverno https://kyverno.github.io/kyverno/ --force-update
+  hm repo add aqua https://aquasecurity.github.io/helm-charts/ --force-update
+  hm repo add vmware-tanzu https://vmware-tanzu.github.io/helm-charts --force-update
+  hm repo update
+}
+
+s_wait_manager() { kv_wait wazuh/server/wazuh-1/ready 21600; }
+mgr() { peers wazuh-server | awk '$1==1{print $3}'; }
+
+s_falco() {
+  local cl; cl="$(cat "$SIEM_STATE/k8s/cluster")"
+  hm upgrade --install falco falcosecurity/falco -n falco --create-namespace --wait --timeout 15m \
+    --set driver.kind=modern_ebpf --set tty=true \
+    --set falcosidekick.enabled=true --set falcosidekick.webui.enabled=false \
+    --set falcosidekick.config.syslog.host="$(mgr)" --set falcosidekick.config.syslog.port=514 \
+    --set falcosidekick.config.syslog.protocol=tcp --set falcosidekick.config.syslog.format=json \
+    --set falcosidekick.config.syslog.minimumpriority=notice \
+    --set-string "falcosidekick.config.customfields=cluster:$cl"
+}
+
+s_kyverno() {
+  hm upgrade --install kyverno kyverno/kyverno -n kyverno --create-namespace --wait --timeout 15m
+  # Bộ Pod Security Standards mức baseline, chỉ ghi nhận (Audit) trước; sau 2 tuần mới chuyển Enforce
+  hm upgrade --install kyverno-policies kyverno/kyverno-policies -n kyverno --wait \
+    --set podSecurityStandard=baseline --set validationFailureAction=Audit
+}
+
+s_trivy() {
+  hm upgrade --install trivy-operator aqua/trivy-operator -n trivy-system --create-namespace --wait --timeout 15m
+}
+
+s_kubescape() {
+  # Kubescape (CNCF, Apache 2.0): quét cấu hình và lỗ hổng theo NSA/CISA, MITRE, CIS
+  hm repo add kubescape https://kubescape.github.io/helm-charts/ --force-update >/dev/null
+  hm upgrade --install kubescape kubescape/kubescape-operator -n kubescape --create-namespace --wait --timeout 15m \
+    --set clusterName="$(cat "$SIEM_STATE/k8s/cluster")" --set capabilities.continuousScan=enable
+}
+
+s_tetragon() {
+  # Tetragon (Apache 2.0, tuỳ chọn): theo dõi và chặn hành vi ở mức kernel bằng eBPF. Bật bằng SIEM_K8S_TETRAGON=1
+  if [[ "${SIEM_K8S_TETRAGON:-0}" != 1 && ! -f "$SIEM_STATE/k8s/tetragon.on" ]]; then
+    touch "$SIEM_STATE/k8s/tetragon.skipped"; echo "Bỏ qua Tetragon (tuỳ chọn)"; return 0
+  fi
+  touch "$SIEM_STATE/k8s/tetragon.on"; rm -f "$SIEM_STATE/k8s/tetragon.skipped"
+  hm repo add cilium https://helm.cilium.io --force-update >/dev/null
+  hm upgrade --install tetragon cilium/tetragon -n kube-system --wait --timeout 15m
+}
+
+s_velero() {
+  if [[ -n "${SIEM_VELERO_BUCKET:-}" ]]; then
+    printf 'SIEM_VELERO_S3_URL=%q\nSIEM_VELERO_BUCKET=%q\nSIEM_VELERO_REGION=%q\nSIEM_VELERO_KEY=%q\nSIEM_VELERO_SECRET=%q\n' \
+      "${SIEM_VELERO_S3_URL:-}" "$SIEM_VELERO_BUCKET" "${SIEM_VELERO_REGION:-us-east-1}" \
+      "${SIEM_VELERO_KEY:-}" "${SIEM_VELERO_SECRET:-}" >/tmp/velero.env
+    secret_put k8s/velero.env /tmp/velero.env; shred -u /tmp/velero.env 2>/dev/null || rm -f /tmp/velero.env
+  fi
+  local f; f="$(mktemp)"
+  if ! secret_get k8s/velero.env >"$f" 2>/dev/null; then
+    rm -f "$f"; touch "$SIEM_STATE/k8s/velero.skipped"
+    note "Bỏ qua Velero: chưa có object storage (đặt SIEM_VELERO_* rồi chạy lại với --force)"; return 0
+  fi
+  # shellcheck source=/dev/null
+  . "$f"; rm -f "$f"
+  local v; v="$(mktemp)"; chmod 600 "$v"
+  cat >"$v" <<YAML
+configuration:
+  backupStorageLocation:
+    - name: default
+      provider: aws
+      bucket: "$SIEM_VELERO_BUCKET"
+      config:
+        region: "$SIEM_VELERO_REGION"
+        s3ForcePathStyle: "true"
+        s3Url: "$SIEM_VELERO_S3_URL"
+  volumeSnapshotLocation: []
+credentials:
+  useSecret: true
+  secretContents:
+    cloud: |
+      [default]
+      aws_access_key_id=$SIEM_VELERO_KEY
+      aws_secret_access_key=$SIEM_VELERO_SECRET
+initContainers:
+  - name: velero-plugin-for-aws
+    image: $VELERO_AWS_PLUGIN_IMAGE
+    volumeMounts: [{mountPath: /target, name: plugins}]
+snapshotsEnabled: false
+deployNodeAgent: true
+schedules:
+  daily:
+    schedule: "0 1 * * *"
+    template: {ttl: "336h"}
+YAML
+  hm upgrade --install velero vmware-tanzu/velero -n velero --create-namespace --wait --timeout 15m -f "$v"
+  rm -f "$v"; rm -f "$SIEM_STATE/k8s/velero.skipped"
+}
+
+s_wazuh_agent() {
+  local pw managers master
+  pw="$(need_secret common/wazuh_enrollment_password)"
+  managers="$(peers wazuh-server | awk '{printf "%s%s", (NR>1?",":""), $3}')"
+  master="$(mgr)"
+  kc create namespace wazuh-agent --dry-run=client -o yaml | kc apply -f -
+  kc -n wazuh-agent create secret generic wazuh-enroll --from-literal=password="$pw" \
+    --dry-run=client -o yaml | kc apply -f -
+  # DaemonSet đặc quyền: vào namespace của node (nsenter) để cài gói wazuh-agent lên chính node,
+  # agent đọc log node, log container và audit log của control plane (nếu có).
+  kc apply -f - <<YAML
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: wazuh-agent-installer, namespace: wazuh-agent}
+data:
+  install.sh: |
+    set -e
+    if [ ! -x /var/ossec/bin/wazuh-control ]; then
+      if command -v apt-get >/dev/null; then
+        curl -fsSL https://packages.wazuh.com/key/GPG-KEY-WAZUH | gpg --dearmor --yes -o /usr/share/keyrings/wazuh.gpg
+        echo "deb [signed-by=/usr/share/keyrings/wazuh.gpg] ${WAZUH_APT_REPO} stable main" > /etc/apt/sources.list.d/wazuh.list
+        apt-get update -qq
+        WAZUH_MANAGER="\$MGRS" WAZUH_REGISTRATION_SERVER="\$MASTER" WAZUH_REGISTRATION_PASSWORD="\$PW" \
+          WAZUH_AGENT_NAME="k8s-\$(hostname -s)" apt-get install -y -qq wazuh-agent=${WAZUH_AGENT_VERSION}
+      else
+        rpm --import https://packages.wazuh.com/key/GPG-KEY-WAZUH
+        printf '[wazuh]\nname=Wazuh\nbaseurl=https://packages.wazuh.com/4.x/yum/\ngpgcheck=1\nenabled=1\n' > /etc/yum.repos.d/wazuh.repo
+        WAZUH_MANAGER="\$MGRS" WAZUH_REGISTRATION_SERVER="\$MASTER" WAZUH_REGISTRATION_PASSWORD="\$PW" \
+          WAZUH_AGENT_NAME="k8s-\$(hostname -s)" yum install -y wazuh-agent-${WAZUH_AGENT_VERSION}
+      fi
+      if [ -f /var/log/kubernetes/audit/audit.log ] && ! grep -q kubernetes/audit /var/ossec/etc/ossec.conf; then
+        printf '<ossec_config><localfile><log_format>json</log_format><location>/var/log/kubernetes/audit/audit.log</location></localfile></ossec_config>\n' >> /var/ossec/etc/ossec.conf
+      fi
+      systemctl enable --now wazuh-agent
+    fi
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata: {name: wazuh-agent, namespace: wazuh-agent, labels: {app: wazuh-agent}}
+spec:
+  selector: {matchLabels: {app: wazuh-agent}}
+  template:
+    metadata: {labels: {app: wazuh-agent}}
+    spec:
+      hostPID: true
+      tolerations: [{operator: Exists}]
+      containers:
+        - name: installer
+          image: $WAZUH_AGENT_DS_IMAGE
+          securityContext: {privileged: true}
+          env:
+            - {name: MGRS, value: "$managers"}
+            - {name: MASTER, value: "$master"}
+            - name: PW
+              valueFrom: {secretKeyRef: {name: wazuh-enroll, key: password}}
+            - name: SCRIPT
+              valueFrom: {configMapKeyRef: {name: wazuh-agent-installer, key: install.sh}}
+          command: ["/bin/sh", "-c"]
+          args: ['nsenter -t 1 -m -u -i -n -p -- /bin/sh -c "\$SCRIPT" && exec sleep infinity']
+          readinessProbe:
+            exec: {command: ["nsenter", "-t", "1", "-m", "--", "/var/ossec/bin/wazuh-control", "status"]}
+            initialDelaySeconds: 30
+            periodSeconds: 60
+          resources: {requests: {cpu: 10m, memory: 32Mi}, limits: {memory: 128Mi}}
+YAML
+  kc -n wazuh-agent rollout status ds/wazuh-agent --timeout=15m
+}
+
+emit_e2e() {
+  # Pod đọc /etc/shadow: Falco sinh "Sensitive file opened for reading" -> Falcosidekick -> Wazuh
+  local n; n="$(e2e_nonce | tr 'A-Z' 'a-z')"
+  kc -n default delete pod -l app=siem-e2e --ignore-not-found >/dev/null 2>&1 || true
+  kc -n default run "$n" --labels=app=siem-e2e --image=busybox:1.36 --restart=Never -- sh -c 'cat /etc/shadow >/dev/null; sleep 30' >/dev/null 2>&1 || true
+  kv_put "e2e/k8s/$(hostname -s)" "$n"
+}
+
+role_health() {
+  emit_e2e
+  hc "kết nối được cụm Kubernetes" kc get --raw /readyz
+  hc "Falco chạy đủ trên mọi node" kc -n falco rollout status ds/falco --timeout=30s
+  hc "Falcosidekick sẵn sàng" kc -n falco rollout status deploy/falco-falcosidekick --timeout=30s
+  hc "Kyverno admission controller sẵn sàng" kc -n kyverno rollout status deploy/kyverno-admission-controller --timeout=30s
+  hc "Trivy Operator sẵn sàng" kc -n trivy-system rollout status deploy/trivy-operator --timeout=30s
+  hc "Kubescape operator sẵn sàng" kc -n kubescape rollout status deploy/operator --timeout=30s
+  if [[ -f "$SIEM_STATE/k8s/tetragon.on" ]]; then
+    hc "Tetragon chạy trên mọi node" kc -n kube-system rollout status ds/tetragon --timeout=30s
+  fi
+  integration "Trivy Operator / Kubescape -> Wazuh" k8s wazuh-server manual \
+    "Kết quả quét nằm trong CRD của cụm (kubectl get vulnerabilityreports -A); xem qua Grafana hoặc xuất định kỳ về Wazuh"
+  if [[ -f "$SIEM_STATE/k8s/velero.skipped" ]]; then
+    hc "Velero (bỏ qua: chưa cấu hình object storage)" true
+  else
+    hc "Velero sẵn sàng" kc -n velero rollout status deploy/velero --timeout=30s
+  fi
+  hc "Wazuh agent DaemonSet sẵn sàng trên mọi node" kc -n wazuh-agent rollout status ds/wazuh-agent --timeout=30s
+}

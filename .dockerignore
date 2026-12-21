@@ -1,0 +1,10 @@
+.git
+.github
+docs
+tests
+**/__pycache__
+**/*.pyc
+.task-notes
+*.enc
+*.pem
+*.key

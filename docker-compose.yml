@@ -1,0 +1,33 @@
+# Bootstrap server in Docker. Normally started by ./install-bootstrap.sh, which also runs `init` and `unlock`.
+# Manual use:
+#   docker compose build
+#   docker compose run --rm bootstrap init            # prints the install password and web logins once
+#   docker compose up -d
+#   docker compose exec bootstrap siemctl unlock      # after every start or restart
+name: build-open-siem
+services:
+  bootstrap:
+    build:
+      context: .
+      args:
+        BASE_IMAGE: ${SIEM_BASE_IMAGE:-python:3.12-slim}
+    image: build-open-siem/bootstrap:0.1.0
+    container_name: siem-bootstrap
+    restart: unless-stopped
+    ports:
+      - "${SIEM_PORT:-8443}:8443"
+    volumes:
+      - siem-data:/var/lib/siem-bootstrap
+    tmpfs:
+      # The vault passphrase passes through here for a moment and never touches the disk.
+      - /run/siem:mode=0700,uid=10001,gid=10001,size=1m
+      - /tmp:size=64m
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }
+volumes:
+  siem-data:

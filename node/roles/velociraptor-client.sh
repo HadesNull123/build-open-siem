@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+# Velociraptor client: cài sẵn ở trạng thái chờ trên mọi node để điều tra ngay khi có sự cố
+# (không phải cài vào máy đã bị chiếm). Cấu hình client lấy từ máy chủ chung khi cài.
+# shellcheck disable=SC2034
+STEPS=(wait_server binary package)
+s_wait_server() {
+  secret_wait common/velociraptor_client.yaml /tmp/velo-client.yaml 21600
+  install -d -m 700 /etc/velociraptor
+  install -m 600 /tmp/velo-client.yaml /etc/velociraptor/client.config.yaml
+  rm -f /tmp/velo-client.yaml
+}
+s_binary() {
+  if [[ ! -x /usr/local/bin/velociraptor ]]; then
+    download "$VELOCIRAPTOR_URL" /usr/local/bin/velociraptor
+    chmod 755 /usr/local/bin/velociraptor
+  fi
+}
+s_package() {
+  if pkg_installed velociraptor-client; then echo "Đã cài"; return 0; fi
+  (cd /tmp && velociraptor --config /etc/velociraptor/client.config.yaml debian client --output /tmp/velociraptor-client.deb)
+  apt_install /tmp/velociraptor-client.deb
+  svc_start velociraptor_client
+}
+role_health() {
+  hc_svc velociraptor_client
+}
