@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# MISP (threat intel) bằng dự án chính thức misp-docker.
+# MISP (threat intel) with the official misp-docker project.
 # shellcheck disable=SC2034
 STEPS=(docker fetch env start seed_ioc)
 D=/opt/siem/misp-docker
@@ -8,7 +8,7 @@ s_docker() { install_docker; }
 s_fetch() {
   local tag="$MISP_DOCKER_TAG"
   [[ "$tag" == auto ]] && tag="$(git_latest_tag "$MISP_DOCKER_REPO" "$MISP_DOCKER_TAG_PATTERN")"
-  [[ -n "$tag" ]] || die "Không tìm được tag misp-docker"
+  [[ -n "$tag" ]] || die "Could not find a misp-docker tag"
   git_checkout "$MISP_DOCKER_REPO" "$D" "$tag"
   publish_fact misp_docker_tag "$tag"
 }
@@ -28,7 +28,7 @@ s_env() {
 }
 s_start() {
   (cd "$D" && docker compose pull -q && docker compose up -d)
-  wait_http https://127.0.0.1/users/login 1200 -k || die "MISP chưa trả lời sau 20 phút"
+  wait_http https://127.0.0.1/users/login 1200 -k || die "MISP did not answer after 20 minutes"
   publish_fact misp_url "https://$(my_ip)/ (admin@...local, secrets/misp/admin_password)"
   kv_put integration/misp_url "https://$(my_ip)"
 }
@@ -38,16 +38,16 @@ misp_api() { # misp_api METHOD PATH [JSON]
     ${3:+-d "$3"} "https://127.0.0.1$2"
 }
 s_seed_ioc() {
-  # Sự kiện thử với IOC thuộc dải tài liệu (TEST-NET-2), dùng để kiểm tra luồng MISP -> Wazuh
+  # Test event with an IOC from the documentation range (TEST-NET-2), used to check the MISP -> Wazuh flow
   if misp_api POST /attributes/restSearch '{"returnFormat":"json","value":"198.51.100.77"}' | grep -q 198.51.100.77; then
-    echo "IOC thử đã có"; return 0
+    echo "Test IOC already present"; return 0
   fi
   misp_api POST /events/add '{"Event":{"info":"SIEM installer end-to-end test IOC (safe, TEST-NET-2)","distribution":0,"threat_level_id":4,"analysis":2,"published":true,"Attribute":[{"type":"ip-dst","category":"Network activity","value":"198.51.100.77","to_ids":true,"comment":"siem-installer e2e"}]}}' >/dev/null
 }
 misp_version_ok() { misp_api GET /servers/getVersion | grep -q version; }
 
 role_health() {
-  hc "mọi container MISP đang chạy" compose_running "$D"
-  hc_http "trang đăng nhập MISP trả lời" https://127.0.0.1/users/login -k
-  hc "API MISP nhận khoá do bộ cài đặt" misp_version_ok
+  hc "every MISP container is running" compose_running "$D"
+  hc_http "MISP login page answers" https://127.0.0.1/users/login -k
+  hc "MISP API accepts the key set by the installer" misp_version_ok
 }

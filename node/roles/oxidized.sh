@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Oxidized (Apache 2.0): sao lưu cấu hình thiết bị mạng (switch, router, firewall) định kỳ, theo dõi thay đổi.
-# Danh sách thiết bị: /opt/siem/oxidized/config/router.db (tên:kiểu:IP:user:mật khẩu). Giao diện/API cổng 8899.
+# Oxidized (Apache 2.0): scheduled backup of network device configuration (switches, routers, firewalls), change tracking.
+# Device list: /opt/siem/oxidized/config/router.db (name:model:IP:user:password). UI/API on port 8899.
 # shellcheck disable=SC2034
 STEPS=(docker files start)
 D=/opt/siem/oxidized
@@ -32,8 +32,8 @@ YAML
 }
 s_start() {
   (cd "$D" && docker compose pull -q && docker compose up -d)
-  wait_port 8899 300 || die "Oxidized chưa mở cổng"
-  publish_fact oxidized "http://$(my_ip):8899/nodes (thêm thiết bị vào router.db)"
+  wait_port 8899 300 || die "Oxidized did not open its port"
+  publish_fact oxidized "http://$(my_ip):8899/nodes (add devices to router.db)"
   agent_dropin oxidized <<'XML'
   <localfile>
     <log_format>syslog</log_format>
@@ -41,4 +41,4 @@ s_start() {
   </localfile>
 XML
 }
-role_health() { hc "container Oxidized đang chạy" compose_running "$D"; hc_port 8899; }
+role_health() { hc "Oxidized container is running" compose_running "$D"; hc_port 8899; }

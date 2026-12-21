@@ -1,27 +1,27 @@
 #!/usr/bin/env bash
-# Build Open SIEM: cài máy chủ chung (bootstrap) bằng Docker trong một lệnh.
+# Build Open SIEM: install the bootstrap server with Docker in one command.
 #
-#   sudo ./install-bootstrap.sh                       # trong thư mục mã nguồn đã clone
+#   sudo ./install-bootstrap.sh                       # inside the cloned source tree
 #   sudo ./install-bootstrap.sh --preset medium --url https://10.0.0.5:8443
 #
-# Script sẽ: cài Docker nếu thiếu, build image, khởi tạo cụm (CA, mật khẩu cài đặt, tài khoản web
-# ngẫu nhiên), chạy container, mở khoá rồi in thông tin đăng nhập MỘT LẦN ra màn hình.
-# Không mật khẩu nào được ghi ra đĩa: máy chủ chỉ giữ bản băm, secret trong DB được mã hoá bằng
-# vault passphrase, mà passphrase chỉ nằm trong bộ nhớ của container.
+# The script installs Docker if missing, builds the image, initialises the cluster (CA, install password,
+# random web accounts), starts the container, unlocks it and prints the login details ONCE on screen.
+# No password is written to disk: the server keeps only hashes, and secrets in the DB are encrypted with
+# the vault passphrase, which only lives in the container's memory.
 #
-# Tuỳ chọn:
-#   --url URL          địa chỉ các node dùng để gọi máy chủ (mặc định https://<IP chính>:<port>)
-#   --port N           cổng HTTPS trên máy này (mặc định 8443)
-#   --name NAME        tên cụm (mặc định siem)
-#   --preset P         lab | small | medium | large (mặc định small)
-#   --plan FILE        kế hoạch cụm tự soạn (plan.json) thay cho --preset
-#   --admin-user U     tự đặt tên đăng nhập quản trị (mặc định sinh ngẫu nhiên)
-#   --test-mode        bật vai trò selftest để thử luồng cài
-#   --src DIR          thư mục mã nguồn (mặc định: thư mục chứa script này, hoặc clone từ --repo)
-#   --repo URL --ref R nơi lấy mã nguồn khi chạy script đứng một mình (curl | bash)
-#   --reinit           xoá dữ liệu cũ và khởi tạo lại từ đầu
-#   --unlock           chỉ mở khoá container đang chạy (sau khi máy khởi động lại)
-#   --uninstall        dừng container, xoá volume dữ liệu và image (sau khi đã xuất bàn giao)
+# Options:
+#   --url URL          address the nodes use to reach the server (default https://<main IP>:<port>)
+#   --port N           HTTPS port on this machine (default 8443)
+#   --name NAME        cluster name (default siem)
+#   --preset P         lab | small | medium | large (default small)
+#   --plan FILE        your own cluster plan (plan.json) instead of --preset
+#   --admin-user U     choose the admin username (random by default)
+#   --test-mode        enable the selftest role to try the install flow
+#   --src DIR          source directory (default: the directory of this script, or a clone of --repo)
+#   --repo URL --ref R where to get the source when the script runs on its own (curl | bash)
+#   --reinit           delete the existing data and initialise again from scratch
+#   --unlock           only unlock the running container (after a reboot)
+#   --uninstall        stop the container, delete the data volume and the image (after the handover export)
 set -Eeuo pipefail
 umask 077
 
@@ -43,34 +43,34 @@ while [[ $# -gt 0 ]]; do
     --unlock) ACTION=unlock; shift ;;
     --uninstall) ACTION=uninstall; shift ;;
     -h|--help) sed -n '2,26p' "$0"; exit 0 ;;
-    *) echo "Tuỳ chọn không hợp lệ: $1" >&2; exit 2 ;;
+    *) echo "Invalid option: $1" >&2; exit 2 ;;
   esac
 done
 
 say() { printf '\033[1;34m==>\033[0m %s\n' "$*"; }
-die() { printf '\033[1;31mLỗi:\033[0m %s\n' "$*" >&2; exit 1; }
-[[ "$(id -u)" == 0 ]] || die "Cần chạy bằng root (sudo)"
-[[ "$PRESET" =~ ^(lab|small|medium|large)$ ]] || die "--preset phải là lab, small, medium hoặc large"
-[[ "$PORT" =~ ^[0-9]+$ ]] || die "--port phải là số"
-if [[ -n "$PLAN" ]]; then [[ -r "$PLAN" ]] || die "Không đọc được $PLAN"; PLAN="$(realpath "$PLAN")"; fi
+die() { printf '\033[1;31mError:\033[0m %s\n' "$*" >&2; exit 1; }
+[[ "$(id -u)" == 0 ]] || die "Run as root (sudo)"
+[[ "$PRESET" =~ ^(lab|small|medium|large)$ ]] || die "--preset must be lab, small, medium or large"
+[[ "$PORT" =~ ^[0-9]+$ ]] || die "--port must be a number"
+if [[ -n "$PLAN" ]]; then [[ -r "$PLAN" ]] || die "Cannot read $PLAN"; PLAN="$(realpath "$PLAN")"; fi
 
 # ------------------------------------------------------------------ Docker
 install_docker() {
   if command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1; then return; fi
-  command -v apt-get >/dev/null 2>&1 || die "Không có apt-get: hãy cài Docker Engine và Docker Compose v2 trước"
-  say "Cài Docker (docker.io + docker-compose-v2 từ kho của hệ điều hành)"
+  command -v apt-get >/dev/null 2>&1 || die "No apt-get: install Docker Engine and Docker Compose v2 first"
+  say "Installing Docker (docker.io + docker-compose-v2 from the OS repositories)"
   export DEBIAN_FRONTEND=noninteractive
   apt-get update -qq
   command -v docker >/dev/null 2>&1 || apt-get install -y -qq docker.io >/dev/null
   docker compose version >/dev/null 2>&1 \
     || apt-get install -y -qq docker-compose-v2 >/dev/null 2>&1 \
     || apt-get install -y -qq docker-compose-plugin >/dev/null 2>&1 \
-    || die "Không cài được Docker Compose v2. Xem https://docs.docker.com/engine/install/"
+    || die "Could not install Docker Compose v2. See https://docs.docker.com/engine/install/"
   command -v systemctl >/dev/null 2>&1 && systemctl enable --now docker >/dev/null 2>&1 || true
-  docker info >/dev/null 2>&1 || die "Docker daemon chưa chạy"
+  docker info >/dev/null 2>&1 || die "The Docker daemon is not running"
 }
 
-# ------------------------------------------------------------------ mã nguồn
+# ------------------------------------------------------------------ source
 find_src() {
   if [[ -z "$SRC" ]]; then
     local here; here="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" 2>/dev/null && pwd || true)"
@@ -80,12 +80,12 @@ find_src() {
     SRC=/opt/build-open-siem
     command -v git >/dev/null 2>&1 || { apt-get update -qq && apt-get install -y -qq git >/dev/null; }
     if [[ -d "$SRC/.git" ]]; then
-      say "Cập nhật mã nguồn ở $SRC"; git -C "$SRC" fetch -q --tags origin && git -C "$SRC" checkout -q "$REF"
+      say "Updating the source in $SRC"; git -C "$SRC" fetch -q --tags origin && git -C "$SRC" checkout -q "$REF"
     else
-      say "Tải mã nguồn từ $REPO ($REF)"; git clone -q --branch "$REF" "$REPO" "$SRC"
+      say "Downloading the source from $REPO ($REF)"; git clone -q --branch "$REF" "$REPO" "$SRC"
     fi
   fi
-  [[ -f "$SRC/docker-compose.yml" ]] || die "Không thấy docker-compose.yml trong $SRC"
+  [[ -f "$SRC/docker-compose.yml" ]] || die "docker-compose.yml not found in $SRC"
 }
 
 dc() { docker compose --project-directory "$SRC" -f "$SRC/docker-compose.yml" "$@"; }
@@ -107,7 +107,7 @@ wait_locked() {
     [[ "$(docker inspect -f '{{.State.Running}}' siem-bootstrap 2>/dev/null)" == true ]] && return 0
     sleep 1
   done
-  die "Container siem-bootstrap không chạy: docker logs siem-bootstrap"
+  die "Container siem-bootstrap is not running: docker logs siem-bootstrap"
 }
 
 detect_ip() {
@@ -119,41 +119,41 @@ export SIEM_PORT="$PORT"
 case "$ACTION" in
   unlock)
     find_src; wait_locked
-    say "Nhập vault passphrase (đã in lúc cài) để mở khoá"
+    say "Enter the vault passphrase (printed at install time) to unlock"
     dc exec bootstrap siemctl unlock
     exit 0 ;;
   uninstall)
     find_src
-    read -r -p "Xoá container, volume dữ liệu và image của máy chủ chung? Gõ 'xoa' để xác nhận: " ok
-    [[ "$ok" == xoa ]] || die "Huỷ"
+    read -r -p "Delete the bootstrap container, its data volume and its image? Type 'delete' to confirm: " ok
+    [[ "$ok" == delete ]] || die "Cancelled"
     dc down -v --rmi local
-    say "Đã xoá. Máy chủ chung không còn dữ liệu nào của cụm."
+    say "Deleted. The bootstrap server holds no cluster data any more."
     exit 0 ;;
 esac
 
 install_docker
 find_src
-say "Build image máy chủ chung"
+say "Building the bootstrap server image"
 dc build -q bootstrap
 
 if dc run --rm -T --entrypoint test bootstrap -f /var/lib/siem-bootstrap/plan.json 2>/dev/null; then
   if [[ "$REINIT" == 1 ]]; then
-    say "Xoá dữ liệu cũ (--reinit)"
+    say "Deleting the existing data (--reinit)"
     dc down -v
   else
-    say "Cụm đã được khởi tạo trước đó: chỉ khởi động lại và mở khoá"
+    say "The cluster was initialised before: restarting and unlocking only"
     dc up -d bootstrap
     wait_locked
     dc exec bootstrap siemctl unlock
-    wait_healthy && say "Máy chủ chung đang chạy" || die "Máy chủ chưa phản hồi: docker logs siem-bootstrap"
+    wait_healthy && say "Bootstrap server is running" || die "The server does not respond: docker logs siem-bootstrap"
     exit 0
   fi
 fi
 
-[[ -n "$URL" ]] || { ip_addr="$(detect_ip)"; [[ -n "$ip_addr" ]] || die "Không đoán được IP, dùng --url"; URL="https://${ip_addr}:${PORT}"; }
-[[ "$URL" =~ ^https://[^/]+$ ]] || die "--url phải có dạng https://IP-hoặc-tên:cổng"
+[[ -n "$URL" ]] || { ip_addr="$(detect_ip)"; [[ -n "$ip_addr" ]] || die "Cannot detect the IP, use --url"; URL="https://${ip_addr}:${PORT}"; }
+[[ "$URL" =~ ^https://[^/]+$ ]] || die "--url must look like https://IP-or-name:port"
 
-# Passphrase sinh ngẫu nhiên, chỉ nằm trong biến của shell này và trong bộ nhớ container.
+# Random passphrase: it only lives in this shell's variable and in the container's memory.
 PASS="$(head -c 48 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 32)"
 init_args=(init --yes --url "$URL" --name "$NAME" --passphrase-file -)
 run_args=(--rm -T)
@@ -165,30 +165,30 @@ fi
 [[ -n "$ADMIN_USER" ]] && init_args+=(--admin-user "$ADMIN_USER")
 [[ "$TEST_MODE" == 1 ]] && init_args+=(--test-mode)
 
-say "Khởi tạo cụm '$NAME' (${PLAN:-$PRESET}) tại $URL"
-# --rm: container khởi tạo bị xoá ngay cùng nhật ký của nó, nên mật khẩu in ra không nằm lại trong log Docker.
+say "Initialising cluster '$NAME' (${PLAN:-$PRESET}) at $URL"
+# --rm: the init container is deleted right away together with its log, so the printed passwords do not stay in Docker's logs.
 printf '%s' "$PASS" | dc run "${run_args[@]}" bootstrap "${init_args[@]}"
 
-say "Khởi động container và mở khoá"
+say "Starting the container and unlocking it"
 dc up -d bootstrap
 wait_locked
 printf '%s' "$PASS" | dc exec -T bootstrap siemctl unlock --passphrase-file -
-wait_healthy || die "Máy chủ chưa phản hồi: docker logs siem-bootstrap"
+wait_healthy || die "The server does not respond: docker logs siem-bootstrap"
 
 cat <<MSG
 
 ========================================================================
-Máy chủ chung đang chạy trong Docker (container siem-bootstrap).
-Trang web:  ${URL}/login   (đăng nhập bằng tài khoản quản trị in ở trên)
+The bootstrap server is running in Docker (container siem-bootstrap).
+Web UI:  ${URL}/login   (sign in with the admin account printed above)
 
-VAULT PASSPHRASE (chỉ hiện một lần, lưu vào trình quản lý mật khẩu):
+VAULT PASSPHRASE (shown only once, keep it in a password manager):
     ${PASS}
-Cần passphrase này mỗi khi container khởi động lại:
+You need this passphrase every time the container restarts:
     sudo $SRC/install-bootstrap.sh --unlock
-và khi xuất gói bàn giao:
+and to export the handover package:
     docker exec -it siem-bootstrap siemctl export --out /var/lib/siem-bootstrap/exports/handover.tar.gz.enc
     docker cp siem-bootstrap:/var/lib/siem-bootstrap/exports ./siem-handover
-Xong việc thì xoá sạch:  sudo $SRC/install-bootstrap.sh --uninstall
+When you are done, remove everything:  sudo $SRC/install-bootstrap.sh --uninstall
 ========================================================================
 MSG
 unset PASS

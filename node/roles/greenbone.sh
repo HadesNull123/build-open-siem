@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Greenbone Community Edition (OpenVAS) bằng compose chính thức. Giao diện chỉ mở ở 127.0.0.1:9392:
-# truy cập qua SSH tunnel hoặc reverse proxy sau Keycloak. Lần đầu đồng bộ feed mất nhiều giờ.
+# Greenbone Community Edition (OpenVAS) with the official compose file. The UI only listens on 127.0.0.1:9392:
+# reach it through an SSH tunnel or a reverse proxy behind Keycloak. The first feed sync takes several hours.
 # shellcheck disable=SC2034
 STEPS=(docker fetch start password)
 D=/opt/siem/greenbone
@@ -15,12 +15,12 @@ s_password() {
   for i in $(seq 1 60); do gc exec -T -u gvmd gvmd gvmd --get-users >/dev/null 2>&1 && break; sleep 10; done
   local pw; pw="$(need_secret greenbone/admin_password 24)"
   gc exec -T -u gvmd gvmd gvmd --user=admin --new-password="$pw"
-  publish_fact greenbone_url "http://127.0.0.1:9392 trên $(my_ip) (SSH tunnel; user admin, secrets/greenbone/admin_password)"
+  publish_fact greenbone_url "http://127.0.0.1:9392 on $(my_ip) (SSH tunnel; user admin, secrets/greenbone/admin_password)"
 }
 role_health() {
   local s
   for s in gvmd gsa ospd-openvas redis-server pg-gvm; do
-    hc "container $s đang chạy" bash -c "cd $D && docker compose -f compose.yaml -p $P ps --status running --services | grep -qx $s"
+    hc "container $s is running" bash -c "cd $D && docker compose -f compose.yaml -p $P ps --status running --services | grep -qx $s"
   done
-  hc_http "giao diện GSA trả lời" http://127.0.0.1:9392/
+  hc_http "GSA UI answers" http://127.0.0.1:9392/
 }

@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# Hardening sau khi cài: siết quyền file cấu hình, chứng chỉ, secret của từng thành phần (mỗi dịch vụ chạy bằng
-# user hệ thống riêng, file chỉ đọc được bởi user đó), kiểm tra file ghi được bởi mọi người, đo lại điểm Lynis.
+# Post-install hardening: tighten permissions of each component's configuration, certificates and secrets (every service
+# runs as its own system user and only that user can read its files), check for world-writable files, re-run Lynis.
 # shellcheck disable=SC2034
 STEPS=(permissions world_writable lynis_after)
 HB="$SIEM_STATE/hardening"
 
-perm() { # perm MODE OWNER PATH... (bỏ qua đường dẫn không tồn tại)
+perm() { # perm MODE OWNER PATH... (paths that do not exist are skipped)
   local mode="$1" owner="$2" p; shift 2
   for p in "$@"; do
     [[ -e "$p" ]] || continue
@@ -32,7 +32,7 @@ s_permissions() {
     perm 750 root:root "$d"
     perm 600 root:root "$d/.env"
   done
-  report ok "Đã siết quyền file cấu hình, chứng chỉ, secret theo nguyên tắc quyền tối thiểu"
+  report ok "Tightened permissions of configuration files, certificates and secrets (least privilege)"
 }
 
 s_world_writable() {
@@ -40,7 +40,7 @@ s_world_writable() {
   ww="$(find /etc /opt /usr/local -xdev -type f -perm -0002 2>/dev/null | head -50)"
   if [[ -n "$ww" ]]; then
     echo "$ww" | xargs -r chmod o-w
-    report warn "Bỏ quyền ghi của mọi người (o-w) trên: $(echo "$ww" | tr '\n' ' ')"
+    report warn "Removed world write permission (o-w) from: $(echo "$ww" | tr '\n' ' ')"
   fi
 }
 
@@ -49,18 +49,18 @@ s_lynis_after() {
   before="$(cat "$HB/lynis-before" 2>/dev/null || echo '?')"
   after="$(lynis audit system --quick --no-colors 2>/dev/null | awk -F'[: ]+' '/Hardening index/{print $4; exit}')"
   echo "${after:-?}" >"$HB/lynis-after"
-  note "Điểm Lynis: trước ${before}, sau ${after:-?} (thang 100)"
+  note "Lynis score: before ${before}, after ${after:-?} (out of 100)"
   kv_put "hardening/$(hostname -s)/lynis_after" "${after:-?}"
-  publish_fact hardening "CIS L$(json_get "$SIEM_ETC/node.json" "d.get('hardening',{}).get('level',1)"), Lynis ${before} -> ${after:-?}, chi tiết $HB/controls.tsv"
-  # Gửi bảng mục CIS đã áp dụng/bỏ qua về máy chủ chung
+  publish_fact hardening "CIS L$(json_get "$SIEM_ETC/node.json" "d.get('hardening',{}).get('level',1)"), Lynis ${before} -> ${after:-?}, details in $HB/controls.tsv"
+  # Send the table of applied/skipped CIS items to the bootstrap server
   if [[ -f "$HB/controls.tsv" ]]; then
-    report info "Bảng mục CIS:"$'\n'"$(cat "$HB/controls.tsv")"
+    report info "CIS items:"$'\n'"$(cat "$HB/controls.tsv")"
   fi
 }
 
 role_health() {
-  hc "thư mục cấu hình bộ cài chỉ root đọc được" bash -c "[ \"\$(stat -c %a '$SIEM_ETC')\" = 700 ]"
-  hc "không còn file ghi được bởi mọi người trong /etc, /opt" \
+  hc "installer configuration directory readable by root only" bash -c "[ \"\$(stat -c %a '$SIEM_ETC')\" = 700 ]"
+  hc "no world-writable files left in /etc, /opt" \
     bash -c '[ -z "$(find /etc /opt -xdev -type f -perm -0002 2>/dev/null | head -1)" ]'
-  hc "đã đo điểm Lynis sau hardening" test -s "$HB/lynis-after"
+  hc "Lynis measured after hardening" test -s "$HB/lynis-after"
 }

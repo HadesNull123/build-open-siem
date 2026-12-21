@@ -1,10 +1,10 @@
-"""Máy chủ chung (bootstrap): API cho node và trang web theo dõi tiến độ.
+"""Bootstrap server: API for the nodes and the progress web UI.
 
-Ba loại xác thực:
-  * Mật khẩu cài đặt (header X-Install-Token): chỉ để xem kế hoạch và đăng ký node.
-  * Token riêng của từng node (Authorization: Bearer ...): cấp khi đăng ký.
-  * Tài khoản web (admin/viewer, tên và mật khẩu sinh ngẫu nhiên lúc init): đăng nhập ở /login,
-    phiên lưu trong bộ nhớ (cookie HttpOnly, Secure, SameSite=Strict). HTTP Basic vẫn nhận cho script.
+Three kinds of authentication:
+  * Install password (header X-Install-Token): only to read the plan and register a node.
+  * Per-node token (Authorization: Bearer ...): issued at registration.
+  * Web accounts (admin/viewer, username and password generated at init): sign in at /login,
+    sessions kept in memory (HttpOnly, Secure, SameSite=Strict cookie). HTTP Basic is still accepted for scripts.
 """
 from __future__ import annotations
 
@@ -44,7 +44,7 @@ def load_plan(data_dir: Path) -> dict:
 
 
 def build_bundle(node_dir: Path, roles: Optional[list[str]] = None) -> bytes:
-    """Gói lib + roles + versions.env. roles=None: mọi vai trò; có danh sách: chỉ các vai trò đó (+ vai trò nền)."""
+    """Bundle of lib + roles + versions.env. roles=None: every role; a list: only those roles (+ base roles)."""
     buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode="w:gz") as tar:
         for sub in ("lib", "versions.env"):
@@ -63,13 +63,13 @@ def port_conflicts(roles: list[str]) -> Optional[str]:
     for r in roles:
         for p in ROLE_BY_ID[r]["ports"]:
             if p in used:
-                return f"{r} và {used[p]} cùng dùng cổng {p}"
+                return f"{r} and {used[p]} both use port {p}"
             used[p] = r
     return None
 
 
 class FailLimiter:
-    """Khoá tạm một IP sau nhiều lần nhập sai mật khẩu cài đặt/quản trị."""
+    """Temporarily block an IP after repeated wrong install or admin passwords."""
 
     def __init__(self, max_fail: int = 10, window: int = 600):
         self.max_fail, self.window = max_fail, window
@@ -136,22 +136,22 @@ def create_app(data_dir: Path, node_dir: Path = NODE_DIR, background: bool = Tru
     def require_install_token(request: Request, x_install_token: str = Header(default="")) -> None:
         ip = client_ip(request)
         if limiter.blocked(ip):
-            raise HTTPException(429, "Sai mật khẩu quá nhiều lần, thử lại sau 10 phút")
+            raise HTTPException(429, "Too many wrong passwords, try again in 10 minutes")
         stored = db.meta_get("install_token_hash")
         exp = db.meta_get("install_token_expires")
         if exp and time.time() > exp:
-            raise HTTPException(401, "Mật khẩu cài đặt đã hết hạn: chạy 'siemctl reset-password install'")
+            raise HTTPException(401, "The install password has expired: run 'siemctl reset-password install'")
         if not x_install_token or not stored or not pki.verify_secret(x_install_token, stored):
             limiter.fail(ip)
-            db.event("warn", f"Mật khẩu cài đặt sai từ {ip}")
-            raise HTTPException(401, "Mật khẩu cài đặt không đúng")
+            db.event("warn", f"Wrong install password from {ip}")
+            raise HTTPException(401, "Wrong install password")
 
     def require_node(node_id: str, request: Request, authorization: str = Header(default="")) -> dict:
         token = authorization[7:] if authorization.lower().startswith("bearer ") else ""
         row = db.one("SELECT * FROM nodes WHERE id=?", (node_id,))
         if not row or not token or not secrets.compare_digest(row["token_hash"], pki.fast_hash(token)):
             limiter.fail(client_ip(request))
-            raise HTTPException(401, "Token node không hợp lệ")
+            raise HTTPException(401, "Invalid node token")
         db.x("UPDATE nodes SET last_seen=? WHERE id=?", (time.time(), node_id))
         node = dict(row)
         node["roles"] = [r["role"] for r in db.q("SELECT role FROM node_roles WHERE node_id=?", (node_id,))]
@@ -161,12 +161,12 @@ def create_app(data_dir: Path, node_dir: Path = NODE_DIR, background: bool = Tru
                          x_node_id: str = Header(default="")) -> dict:
         return require_node(x_node_id, request, authorization)
 
-    sessions: dict[str, tuple[str, float]] = {}   # token -> (vai trò, hết hạn); chỉ trong bộ nhớ
+    sessions: dict[str, tuple[str, float]] = {}   # token -> (role, expiry); in memory only
     SESSION_TTL = 8 * 3600
     COOKIE = "siem_session"
 
     def account_role(username: str, password: str) -> Optional[str]:
-        """Đối chiếu tên + mật khẩu với hash trong DB. Trả về 'admin', 'viewer' hoặc None."""
+        """Check username + password against the hashes in the DB. Returns 'admin', 'viewer' or None."""
         for role in ("admin", "viewer"):
             name = db.meta_get(f"{role}_username") or role
             stored = db.meta_get(f"{role}_password_hash")
@@ -183,19 +183,19 @@ def create_app(data_dir: Path, node_dir: Path = NODE_DIR, background: bool = Tru
         return None
 
     def ui_user(request: Request, creds: Optional[HTTPBasicCredentials]) -> str:
-        """Trả về 'admin' hoặc 'viewer'. Viewer chỉ xem, không xoá node, không xuất script."""
+        """Returns 'admin' or 'viewer'. Viewer is read-only: no node removal, no script export."""
         role = session_role(request)
         if role:
             return role
         ip = client_ip(request)
         if limiter.blocked(ip):
-            raise HTTPException(429, "Sai mật khẩu quá nhiều lần, thử lại sau 10 phút")
+            raise HTTPException(429, "Too many wrong passwords, try again in 10 minutes")
         if creds:
             role = account_role(creds.username, creds.password)
             if role:
                 return role
             limiter.fail(ip)
-        raise HTTPException(401, "Cần đăng nhập")
+        raise HTTPException(401, "Sign-in required")
 
     def require_viewer(request: Request, creds: Optional[HTTPBasicCredentials] = Depends(basic)) -> str:
         return ui_user(request, creds)
@@ -203,7 +203,7 @@ def create_app(data_dir: Path, node_dir: Path = NODE_DIR, background: bool = Tru
     def require_admin(request: Request, creds: Optional[HTTPBasicCredentials] = Depends(basic)) -> str:
         user = ui_user(request, creds)
         if user != "admin":
-            raise HTTPException(403, "Tài khoản viewer chỉ được xem")
+            raise HTTPException(403, "The viewer account is read-only")
         return user
 
     @app.get("/login")
@@ -214,23 +214,23 @@ def create_app(data_dir: Path, node_dir: Path = NODE_DIR, background: bool = Tru
     async def ui_login(request: Request) -> JSONResponse:
         ip = client_ip(request)
         if limiter.blocked(ip):
-            raise HTTPException(429, "Sai mật khẩu quá nhiều lần, thử lại sau 10 phút")
+            raise HTTPException(429, "Too many wrong passwords, try again in 10 minutes")
         try:
             body = await request.json()
             username, password = str(body.get("username", "")), str(body.get("password", ""))
         except Exception:
-            raise HTTPException(400, "Dữ liệu đăng nhập không hợp lệ")
+            raise HTTPException(400, "Invalid sign-in data")
         role = account_role(username, password)
         if not role:
             limiter.fail(ip)
-            db.event("warn", f"Đăng nhập web sai từ {ip}")
-            raise HTTPException(401, "Sai tên đăng nhập hoặc mật khẩu")
+            db.event("warn", f"Failed web sign-in from {ip}")
+            raise HTTPException(401, "Wrong username or password")
         now = time.time()
         for k in [k for k, v in sessions.items() if v[1] < now]:
             sessions.pop(k, None)
         tok = secrets.token_urlsafe(32)
         sessions[pki.fast_hash(tok)] = (role, now + SESSION_TTL)
-        db.event("info", f"Đăng nhập web ({role}) từ {ip}")
+        db.event("info", f"Web sign-in ({role}) from {ip}")
         resp = JSONResponse({"ok": True, "role": role})
         resp.set_cookie(COOKIE, tok, max_age=SESSION_TTL, httponly=True, secure=True, samesite="strict", path="/")
         return resp
@@ -342,9 +342,9 @@ def create_app(data_dir: Path, node_dir: Path = NODE_DIR, background: bool = Tru
         if state == "COMPLETE" and not completed_at:
             completed_at = time.time()
             db.meta_set("completed_at", completed_at)
-            db.event("info", "TẤT CẢ NODE ĐÃ ĐẠT. Cụm cài đặt hoàn tất.")
+            db.event("info", "ALL NODES PASS. Cluster install complete.")
         elif completed_at and not missing:
-            # Đã từng hoàn tất: giữ trạng thái để các node kết thúc, dù node đã ngừng báo cáo
+            # Completed once: keep that state so the nodes can finish, even after they stop reporting
             state = "COMPLETE"
         return {"state": state, "completed_at": completed_at, "missing": missing, "integrations": integ,
                 "summary": summary, "nodes": node_views, "plan": plan,
@@ -366,17 +366,17 @@ def create_app(data_dir: Path, node_dir: Path = NODE_DIR, background: bool = Tru
                         if not d["ready"]:
                             continue
                         for port in sorted(d["ports"]):
-                            ok, detail = True, "kết nối được"
+                            ok, detail = True, "reachable"
                             try:
                                 with socket.create_connection((d["ip"], port), timeout=3):
                                     pass
                             except OSError as e:
-                                ok, detail = False, f"không kết nối được: {e}"
+                                ok, detail = False, f"not reachable: {e}"
                             db.x("INSERT INTO port_checks(node_id,port,ok,detail,ts) VALUES(?,?,?,?,?) "
                                  "ON CONFLICT(node_id,port) DO UPDATE SET ok=excluded.ok, detail=excluded.detail, "
                                  "ts=excluded.ts", (node_id, port, int(ok), detail, time.time()))
-            except Exception as e:  # không để luồng nền chết
-                db.event("error", f"Lỗi luồng kiểm tra cổng: {e}")
+            except Exception as e:  # never let the background thread die
+                db.event("error", f"Port check thread error: {e}")
             time.sleep(20)
 
     if background:
@@ -397,7 +397,7 @@ def create_app(data_dir: Path, node_dir: Path = NODE_DIR, background: bool = Tru
         script = (script.replace("__BOOT_URL__", plan["bootstrap_url"])
                   .replace("__BOOT_PIN__", pki.spki_pin(server_cert))
                   .replace("__CA_SHA256__", hashlib.sha256(ca_cert).hexdigest()))
-        db.event("info", f"Tải install.sh từ {client_ip(request)}")
+        db.event("info", f"install.sh downloaded by {client_ip(request)}")
         return PlainTextResponse(script, media_type="text/x-shellscript")
 
     # ------------------------------------------------ install-token APIs
@@ -422,42 +422,42 @@ def create_app(data_dir: Path, node_dir: Path = NODE_DIR, background: bool = Tru
         ip = str(body.get("ip", "")).strip()
         requested = [r for r in body.get("roles", []) if isinstance(r, str)]
         if not hostname or not ip or not requested:
-            raise HTTPException(400, "Thiếu hostname, ip hoặc vai trò")
+            raise HTTPException(400, "Missing hostname, ip or role")
         try:
             socket.inet_aton(ip)
         except OSError:
-            raise HTTPException(400, "IP không hợp lệ (chỉ hỗ trợ IPv4)")
+            raise HTTPException(400, "Invalid IP (only IPv4 is supported)")
         for r in requested:
             if r not in ROLE_BY_ID:
-                raise HTTPException(400, f"Vai trò không tồn tại: {r}")
+                raise HTTPException(400, f"Unknown role: {r}")
             if ROLE_BY_ID[r].get("test_only") and not opts.get("test_mode"):
-                raise HTTPException(400, f"Vai trò {r} chỉ dùng khi test_mode")
+                raise HTTPException(400, f"Role {r} is only available in test_mode")
 
         with db.lock:
             existing = db.one("SELECT * FROM nodes WHERE hostname=? AND ip=?", (hostname, ip))
             node_id = existing["id"] if existing else str(uuid.uuid4())
             have = {r["role"]: dict(r) for r in db.q("SELECT * FROM node_roles WHERE node_id=?", (node_id,))}
             rows = role_rows()
-            # Kiểm tra số lượng theo kế hoạch
+            # Check the counts against the plan
             for r in requested:
                 if r in have and have[r]["requested"]:
                     continue
                 need = plan["roles"].get(r, 0)
                 if need == 0 and not opts.get("allow_unplanned"):
-                    raise HTTPException(409, f"Vai trò {r} không có trong kế hoạch của cụm")
+                    raise HTTPException(409, f"Role {r} is not in the cluster plan")
                 if need and counted(rows, r) >= need:
-                    raise HTTPException(409, f"Vai trò {r} đã đủ {need} máy theo kế hoạch")
+                    raise HTTPException(409, f"Role {r} already has the {need} machines planned")
                 if r in WAZUH_ROLES and db.meta_get("wazuh_config_locked"):
-                    raise HTTPException(409, "Cấu hình Wazuh đã sinh, không nhận thêm node Wazuh")
+                    raise HTTPException(409, "The Wazuh configuration has been generated, no more Wazuh nodes are accepted")
             final = list(dict.fromkeys(["common"] + list(have.keys()) + requested))
-            # Đường đi của log: không gửi / qua forwarder (Vector) / thẳng về Wazuh (mặc định)
+            # Log path: not shipped / through a forwarder (Vector) / straight to Wazuh (default)
             ls = body.get("log_shipping") or {}
             ship = ls.get("enabled", True) is not False
             via = str(ls.get("via") or "direct")
             n_fwd = plan["roles"].get("log-pipeline", 0)
             fwd_names = [ROLE_BY_ID["log-pipeline"]["name"].format(n=i) for i in range(1, n_fwd + 1)]
             if via != "direct" and via not in fwd_names:
-                raise HTTPException(400, f"Forwarder {via} không có trong kế hoạch (có: {', '.join(fwd_names) or 'không có'})")
+                raise HTTPException(400, f"Forwarder {via} is not in the plan (available: {', '.join(fwd_names) or 'none'})")
             producer = not any(r in ("wazuh-server", "log-pipeline", "selftest") for r in final)
             if ship and producer:
                 needs_agent = any(ROLE_BY_ID[r].get("needs_agent") for r in final)
@@ -475,14 +475,14 @@ def create_app(data_dir: Path, node_dir: Path = NODE_DIR, background: bool = Tru
                     and "velociraptor" not in final and "selftest" not in final:
                 final.append("velociraptor-client")
             if "wazuh-server" in final and "wazuh-agent" in final:
-                raise HTTPException(409, "Không cài Wazuh agent cùng máy với Wazuh manager")
-            # Trùng cổng
+                raise HTTPException(409, "Do not install the Wazuh agent on the same machine as the Wazuh manager")
+            # Port clashes
             used: dict[int, str] = {}
             for r in final:
                 for p in ROLE_BY_ID[r]["ports"]:
                     if p in used:
-                        raise HTTPException(409, f"Vai trò {r} và {used[p]} cùng dùng cổng {p}, "
-                                                 "hãy đặt chúng trên hai máy khác nhau")
+                        raise HTTPException(409, f"Roles {r} and {used[p]} both use port {p}, "
+                                                 "put them on two different machines")
                     used[p] = r
 
             token = pki.gen_token(32)
@@ -517,18 +517,20 @@ def create_app(data_dir: Path, node_dir: Path = NODE_DIR, background: bool = Tru
         if mode == "auto":
             mode = "docker" if any(r in DOCKER_ROLES for r in assigned) else "native"
         if any(r in DOCKER_ROLES for r in assigned):
-            mode = "docker"  # các vai trò này chỉ có bản Docker
+            mode = "docker"  # these roles only exist as Docker deployments
         hard = body.get("hardening") or {}
         hard = {"enabled": bool(hard.get("enabled")),
                 "level": 2 if str(hard.get("level", opts.get("hardening_level", 1))) == "2" else 1,
                 "ssh_key_only": bool(hard.get("ssh_key_only"))}
         open_ports = sorted({p for r in assigned for p in ROLE_BY_ID[r]["ports"]})
         log_shipping = {"enabled": ship, "via": via if ship else "none"}
-        db.meta_set(f"node_opts/{node_id}", {"deploy_mode": mode, "hardening": hard, "log_shipping": log_shipping})
-        db.event("info", f"Node {hostname} ({ip}) đăng ký vai trò: {', '.join(final)}", node_id)
+        versions = "latest" if body.get("versions") == "latest" else "pinned"
+        db.meta_set(f"node_opts/{node_id}", {"deploy_mode": mode, "hardening": hard, "log_shipping": log_shipping,
+                                            "versions": versions})
+        db.event("info", f"Node {hostname} ({ip}) registered roles: {', '.join(final)}", node_id)
         return {"node_id": node_id, "node_token": token, "roles": assigned,
                 "deploy_mode": mode, "hardening": hard, "open_ports": open_ports, "log_shipping": log_shipping,
-                "order": [r for r in ROLE_IDS if r in assigned], "options": opts,
+                "versions": versions, "order": [r for r in ROLE_IDS if r in assigned], "options": opts,
                 "cluster_name": plan.get("cluster_name"), "bootstrap_url": plan["bootstrap_url"]}
 
     # ----------------------------------------------------------- node APIs
@@ -540,7 +542,7 @@ def create_app(data_dir: Path, node_dir: Path = NODE_DIR, background: bool = Tru
     def post_event(node_id: str, body: dict, node: dict = Depends(require_node)) -> dict:
         role = body.get("role")
         if role and role not in node["roles"]:
-            raise HTTPException(403, "Node không có vai trò này")
+            raise HTTPException(403, "The node does not have this role")
         level = body.get("level", "info")
         if level not in ("debug", "info", "warn", "error", "ok"):
             level = "info"
@@ -561,7 +563,7 @@ def create_app(data_dir: Path, node_dir: Path = NODE_DIR, background: bool = Tru
     def post_health(node_id: str, body: dict, node: dict = Depends(require_node)) -> dict:
         role = body.get("role")
         if role not in node["roles"]:
-            raise HTTPException(403, "Node không có vai trò này")
+            raise HTTPException(403, "The node does not have this role")
         checks = body.get("checks", [])
         now = time.time()
         with db.lock:
@@ -577,13 +579,13 @@ def create_app(data_dir: Path, node_dir: Path = NODE_DIR, background: bool = Tru
                      ("healthy" if all_ok else "unhealthy", now, node_id, role))
         failed = [c["name"] for c in checks if not c.get("ok")]
         if failed and body.get("log", True):
-            db.event("warn", f"Kiểm tra chưa đạt: {', '.join(failed)}", node_id, role, "health")
+            db.event("warn", f"Failing checks: {', '.join(failed)}", node_id, role, "health")
         return {"ok": all_ok}
 
     @app.post("/api/v1/nodes/{node_id}/cert")
     def post_cert(node_id: str, body: dict, node: dict = Depends(require_node)) -> dict:
         if ca_key is None:
-            raise HTTPException(503, "Vault đang khoá")
+            raise HTTPException(503, "The vault is locked")
         names = [node["hostname"]]
         if node.get("fqdn"):
             names.append(node["fqdn"])
@@ -594,19 +596,19 @@ def create_app(data_dir: Path, node_dir: Path = NODE_DIR, background: bool = Tru
                                    rsa=bool(body.get("rsa")))
         db.x("INSERT INTO certs(node_id,common_name,cert_pem,issued_at) VALUES(?,?,?,?)",
              (node_id, node["hostname"], cert.decode(), time.time()))
-        db.event("info", "Cấp chứng chỉ TLS cho node", node_id)
+        db.event("info", "Issued a TLS certificate to the node", node_id)
         return {"cert": cert.decode(), "key": key.decode(), "ca": ca_cert.decode()}
 
     @app.post("/api/v1/integrations")
     def post_integration(body: dict, node: dict = Depends(require_any_node)) -> dict:
-        """Kết quả kiểm tra một luồng tích hợp (vd. agent -> Wazuh -> indexer).
-        status: verified (đã thấy dữ liệu đi hết luồng), failed, pending, manual (cần người làm một bước)."""
+        """Result of an integration flow check (e.g. agent -> Wazuh -> indexer).
+        status: verified (data seen end to end), failed, pending, manual (a person must do a step)."""
         status = body.get("status")
         if status not in ("verified", "failed", "pending", "manual"):
-            raise HTTPException(400, "status không hợp lệ")
+            raise HTTPException(400, "invalid status")
         name = str(body.get("name", ""))[:200]
         if not name:
-            raise HTTPException(400, "thiếu name")
+            raise HTTPException(400, "missing name")
         prev = db.one("SELECT status FROM integrations WHERE name=?", (name,))
         db.x("INSERT INTO integrations(name,source,target,status,detail,node_id,ts) VALUES(?,?,?,?,?,?,?) "
              "ON CONFLICT(name) DO UPDATE SET source=excluded.source, target=excluded.target, status=excluded.status, "
@@ -615,21 +617,21 @@ def create_app(data_dir: Path, node_dir: Path = NODE_DIR, background: bool = Tru
               node["id"], time.time()))
         if not prev or prev["status"] != status:
             lvl = {"verified": "ok", "failed": "warn", "manual": "warn"}.get(status, "info")
-            db.event(lvl, f"Tích hợp {name}: {status}. {body.get('detail', '')}", node["id"])
+            db.event(lvl, f"Integration {name}: {status}. {body.get('detail', '')}", node["id"])
         return {"ok": True}
 
     @app.get("/api/v1/kv/{key:path}")
     def kv_get(key: str, node: dict = Depends(require_any_node)) -> dict:
         r = db.one("SELECT * FROM kv WHERE key=?", (key,))
         if not r:
-            raise HTTPException(404, "chưa có")
+            raise HTTPException(404, "not found")
         return {"key": key, "value": r["value"], "node_id": r["node_id"], "updated_at": r["updated_at"]}
 
     @app.put("/api/v1/kv/{key:path}")
     def kv_put(key: str, body: dict, create_only: int = 0, node: dict = Depends(require_any_node)) -> dict:
         with db.lock:
             if create_only and db.one("SELECT 1 FROM kv WHERE key=?", (key,)):
-                raise HTTPException(409, "đã tồn tại")
+                raise HTTPException(409, "already exists")
             db.x("INSERT INTO kv(key,value,node_id,updated_at) VALUES(?,?,?,?) ON CONFLICT(key) DO UPDATE SET "
                  "value=excluded.value, node_id=excluded.node_id, updated_at=excluded.updated_at",
                  (key, str(body.get("value", "")), node["id"], time.time()))
@@ -638,14 +640,14 @@ def create_app(data_dir: Path, node_dir: Path = NODE_DIR, background: bool = Tru
     @app.get("/api/v1/secrets/{name:path}")
     def secret_get(name: str, generate: int = 0, alnum: int = 0, node: dict = Depends(require_any_node)) -> Response:
         if not secret_allowed(node["roles"], name):
-            raise HTTPException(403, "Node không được đọc secret này")
+            raise HTTPException(403, "The node may not read this secret")
         if db.key is None:
-            raise HTTPException(503, "Vault đang khoá")
+            raise HTTPException(503, "The vault is locked")
         with db.lock:
             val = db.secret_get(name)
             if val is None:
                 if not generate:
-                    raise HTTPException(404, "chưa có")
+                    raise HTTPException(404, "not found")
                 n = max(16, min(64, generate))
                 val = (pki.gen_alnum(n) if alnum else pki.gen_password(n)).encode()
                 db.secret_put(name, val, node["id"])
@@ -656,15 +658,15 @@ def create_app(data_dir: Path, node_dir: Path = NODE_DIR, background: bool = Tru
     async def secret_put(name: str, request: Request, create_only: int = 0,
                          node: dict = Depends(require_any_node)) -> dict:
         if not secret_allowed(node["roles"], name):
-            raise HTTPException(403, "Node không được ghi secret này")
+            raise HTTPException(403, "The node may not write this secret")
         if db.key is None:
-            raise HTTPException(503, "Vault đang khoá")
+            raise HTTPException(503, "The vault is locked")
         data = await request.body()
         if len(data) > 50 * 1024 * 1024:
-            raise HTTPException(413, "quá lớn")
+            raise HTTPException(413, "too large")
         if not db.secret_put(name, data, node["id"], overwrite=not create_only):
-            raise HTTPException(409, "đã tồn tại")
-        db.event("info", f"Node lưu secret {name}", node["id"])
+            raise HTTPException(409, "already exists")
+        db.event("info", f"Node stored secret {name}", node["id"])
         return {"ok": True}
 
     @app.get("/api/v1/cluster")
@@ -680,11 +682,11 @@ def create_app(data_dir: Path, node_dir: Path = NODE_DIR, background: bool = Tru
     @app.get("/api/v1/wazuh/config.yml")
     def wazuh_config(node: dict = Depends(require_any_node)) -> PlainTextResponse:
         if not any(r in WAZUH_ROLES for r in node["roles"]):
-            raise HTTPException(403, "Chỉ node Wazuh được lấy cấu hình này")
+            raise HTTPException(403, "Only Wazuh nodes may read this configuration")
         rows = role_rows()
         ok, detail = wazuh_ready_counts(rows)
         if not ok:
-            raise HTTPException(409, f"Đang chờ đủ node Wazuh: {detail}")
+            raise HTTPException(409, f"Waiting for all Wazuh nodes: {detail}")
         db.meta_set("wazuh_config_locked", True)
         sec = {r: sorted([x for x in rows if x["role"] == r], key=lambda x: x["ordinal"]) for r in WAZUH_ROLES}
         lines = ["nodes:", "  indexer:"]
@@ -707,9 +709,9 @@ def create_app(data_dir: Path, node_dir: Path = NODE_DIR, background: bool = Tru
 
     @app.post("/api/v1/nodes/{node_id}/finalized")
     def finalized(node_id: str, node: dict = Depends(require_node)) -> dict:
-        # Thu hồi token của node: từ đây node không gọi được máy chủ chung nữa
+        # Revoke the node token: from now on the node cannot call the bootstrap server
         db.x("UPDATE nodes SET finalized_at=?, token_hash='' WHERE id=?", (time.time(), node_id))
-        db.event("ok", "Node đã kết thúc cài đặt, không còn phụ thuộc máy chủ chung", node_id)
+        db.event("ok", "Node finished installing and no longer depends on the bootstrap server", node_id)
         return {"ok": True}
 
     def build_inventory() -> dict:
@@ -741,11 +743,11 @@ def create_app(data_dir: Path, node_dir: Path = NODE_DIR, background: bool = Tru
         return d
 
     def maybe_report(st: dict) -> None:
-        """Khi cụm hoàn tất lần đầu, tự sinh báo cáo triển khai (không chứa secret)."""
+        """When the cluster completes for the first time, generate the deployment report (no secrets)."""
         if st["state"] == "COMPLETE" and db.meta_get("report_for") != st["completed_at"]:
             db.meta_set("report_for", st["completed_at"])
             save_report()
-            db.event("ok", "Đã sinh báo cáo triển khai (Markdown + HTML), tải ở trang web hoặc gói bàn giao")
+            db.event("ok", "Deployment report generated (Markdown + HTML), download it from the web UI or the handover package")
 
     app.state.save_report = save_report
 
@@ -790,7 +792,7 @@ def create_app(data_dir: Path, node_dir: Path = NODE_DIR, background: bool = Tru
                             headers={"Content-Disposition": 'attachment; filename="deployment-report.md"'})
         if fmt == "html":
             return Response(page, media_type="text/html")
-        raise HTTPException(404, "md hoặc html")
+        raise HTTPException(404, "md or html")
 
     @app.get("/ui/api/me")
     def ui_me(user: str = Depends(require_viewer)) -> dict:
@@ -808,37 +810,41 @@ def create_app(data_dir: Path, node_dir: Path = NODE_DIR, background: bool = Tru
     @app.get("/ui/api/export/script", dependencies=[Depends(require_admin)])
     def ui_export_script(mode: str = "combined", roles: str = "", group: str = "", harden: str = "ask",
                          level: int = 1, deploy_mode: str = "auto", ship_logs: str = "yes",
-                         forwarder: str = "direct") -> Response:
-        data, filename, media = export_scripts(mode, roles, group, harden, level, deploy_mode, ship_logs, forwarder)
-        db.event("info", f"Quản trị viên xuất script: {filename}")
+                         forwarder: str = "direct", versions: str = "pinned") -> Response:
+        data, filename, media = export_scripts(mode, roles, group, harden, level, deploy_mode, ship_logs, forwarder,
+                                               versions)
+        db.event("info", f"Admin exported script: {filename}")
         return Response(data, media_type=media,
                         headers={"Content-Disposition": f'attachment; filename="{filename}"'})
 
     def export_scripts(mode: str, roles: str, group: str, harden: str, level: int,
-                       deploy_mode: str, ship_logs: str = "yes", forwarder: str = "direct") -> tuple[bytes, str, str]:
+                       deploy_mode: str, ship_logs: str = "yes", forwarder: str = "direct",
+                       versions: str = "pinned") -> tuple[bytes, str, str]:
+        if versions not in ("pinned", "latest"):
+            raise HTTPException(400, "versions must be pinned or latest")
         n_fwd = plan["roles"].get("log-pipeline", 0)
         fwd_names = [ROLE_BY_ID["log-pipeline"]["name"].format(n=i) for i in range(1, n_fwd + 1)]
         if ship_logs not in ("ask", "yes", "no") or (forwarder != "direct" and forwarder not in fwd_names):
-            raise HTTPException(400, f"ship_logs phải là ask/yes/no; forwarder phải là direct hoặc một trong {fwd_names}")
+            raise HTTPException(400, f"ship_logs must be ask/yes/no; forwarder must be direct or one of {fwd_names}")
         if mode not in ("single", "combined", "all"):
-            raise HTTPException(400, "mode phải là single, combined hoặc all")
+            raise HTTPException(400, "mode must be single, combined or all")
         if harden not in ("ask", "yes", "no") or deploy_mode not in ("auto", "native", "docker") \
                 or level not in (1, 2):
-            raise HTTPException(400, "Tham số hardening/deploy_mode không hợp lệ")
+            raise HTTPException(400, "Invalid hardening or deploy_mode parameter")
         sel = [r for r in roles.split(",") if r] if roles else []
         if group:
             if group not in EXPORT_GROUPS:
-                raise HTTPException(400, f"Không có nhóm {group}")
+                raise HTTPException(400, f"No group {group}")
             sel = list(dict.fromkeys(sel + EXPORT_GROUPS[group]))
         for r in sel:
             if r not in ROLE_BY_ID or ROLE_BY_ID[r].get("auto"):
-                raise HTTPException(400, f"Vai trò không hợp lệ: {r}")
+                raise HTTPException(400, f"Invalid role: {r}")
         if mode != "all" and not sel:
-            raise HTTPException(400, "Chọn ít nhất một vai trò hoặc một nhóm")
+            raise HTTPException(400, "Pick at least one role or one group")
         if mode == "combined":
             c = port_conflicts(sel)
             if c:
-                raise HTTPException(409, f"Không gộp được: {c}. Xuất riêng từng script.")
+                raise HTTPException(409, f"Cannot combine: {c}. Export one script per role.")
 
         def render(role_list: list[str], m: str) -> bytes:
             script = (node_dir / "install.sh").read_text()
@@ -851,7 +857,8 @@ def create_app(data_dir: Path, node_dir: Path = NODE_DIR, background: bool = Tru
                       .replace("__EXPORT_CIS_LEVEL__", str(level))
                       .replace("__EXPORT_DEPLOY_MODE__", deploy_mode)
                       .replace("__EXPORT_SHIP_LOGS__", ship_logs)
-                      .replace("__EXPORT_FORWARDER__", forwarder))
+                      .replace("__EXPORT_FORWARDER__", forwarder)
+                      .replace("__EXPORT_VERSIONS__", versions))
             b = build_bundle(node_dir, None if m == "all" else role_list)
             payload = base64.encodebytes(b).decode()
             return (script.rstrip("\n") + "\nexit 0\n__SIEM_BUNDLE_BELOW__\n" + payload).encode()
@@ -878,10 +885,10 @@ def create_app(data_dir: Path, node_dir: Path = NODE_DIR, background: bool = Tru
     def ui_delete_node(node_id: str) -> dict:
         n = db.one("SELECT * FROM nodes WHERE id=?", (node_id,))
         if not n:
-            raise HTTPException(404, "không có node")
+            raise HTTPException(404, "no such node")
         db.x("DELETE FROM nodes WHERE id=?", (node_id,))
         db.meta_del("completed_at")
-        db.event("warn", f"Quản trị viên xoá node {n['hostname']} ({n['ip']}) khỏi danh sách")
+        db.event("warn", f"Admin removed node {n['hostname']} ({n['ip']}) from the list")
         return {"ok": True}
 
     @app.exception_handler(HTTPException)

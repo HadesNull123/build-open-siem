@@ -1,98 +1,111 @@
-# Báo cáo triển khai cụm SIEM `lab-docker`
+# SIEM cluster deployment report `lab`
 
-- Trạng thái: **COMPLETE** (Hoàn tất: mọi node và mọi luồng tích hợp đã đạt)
-- Hoàn tất lúc: 2026-12-21 08:41:29 UTC
-- Lập báo cáo lúc: 2026-12-21 08:41:29 UTC
-- Vân tay CA nội bộ (SHA-256): `40:68:89:1D:97:6C:3E:7F:F5:66:8F:7D:1C:9E:AF:EB:F4:E2:98:CA:40:19:C1:FD:2D:9F:D2:87:B8:09:27:60`
-- Báo cáo này không chứa mật khẩu, khoá hay token.
+- State: **COMPLETE** (Complete: every node and every integration flow passes)
+- Completed at: 2026-12-21 09:10:51 UTC
+- Report generated at: 2026-12-21 09:11:22 UTC
+- Internal CA fingerprint (SHA-256): `15:91:62:E3:6B:F0:69:EA:34:C1:A0:9E:26:87:79:D6:93:5C:BE:8E:79:DC:22:11:7A:28:FC:8C:9D:58:96:A4`
+- **Warning:** node-prowler installed the latest stable releases found at install time instead of the pinned, tested versions. The exact versions are listed per node below.
+- This report contains no passwords, keys or tokens.
 
-## Sơ đồ kết nối và luồng log
+## Connections and log flows
 
 ```mermaid
 flowchart LR
-  node_prowler["node-prowler<br/>172.17.0.3<br/>prowler-1, selftest-1"]
-  node_kafka["node-kafka<br/>172.17.0.2<br/>harden-1, harden-post-1, kafka-1"]
-  node_selftest["node-selftest<br/>172.17.0.4<br/>selftest-2"]
+  node_selftest["node-selftest<br/>172.17.0.5<br/>selftest-1"]
+  node_prowler["node-prowler<br/>172.17.0.4<br/>prowler-1, selftest-2"]
+  node_kafka["node-kafka<br/>172.17.0.3<br/>harden-1, harden-post-1, kafka-1"]
   node_prowler -->|mTLS 9092| node_kafka
   node_selftest -->|mTLS 9092| node_kafka
 ```
 
-## Vai trò theo kế hoạch
+## Roles in the plan
 
-| Giai đoạn | Vai trò | Kế hoạch | Đã đăng ký | Đạt |
+| Phase | Role | Planned | Registered | Healthy |
 |---|---|---|---|---|
-| 0 | common | tự thêm | 3 | 3 |
-| 0 | hardening | tự thêm | 1 | 1 |
+| 0 | common | auto | 3 | 3 |
+| 0 | hardening | auto | 1 | 1 |
 | 0 | selftest | 2 | 2 | 2 |
 | 1 | kafka | 1 | 1 | 1 |
 | 4 | prowler | 1 | 1 | 1 |
-| 6 | hardening-post | tự thêm | 1 | 1 |
+| 6 | hardening-post | auto | 1 | 1 |
 
-## Các node
+## Nodes
 
-### node-prowler (172.17.0.3)
+### node-selftest (172.17.0.5)
 
-- Hệ điều hành: Ubuntu 24.04.5 LTS
-- Cách cài: native
-- Hardening: không áp dụng
-- Log về SIEM: thẳng về Wazuh
-- Đăng ký: 2026-12-21 08:37:57 UTC; kết thúc: -
-- Cổng mở: không
+- Operating system: Ubuntu 24.04.5 LTS
+- Deploy mode: native
+- Versions: pinned, tested (versions.env)
+- Hardening: not applied
+- Logs to SIEM: direct to Wazuh
+- Registered: 2026-12-21 09:07:11 UTC; finished: 2026-12-21 09:10:52 UTC
+- Open ports: none
 
-| Node | Vai trò | Trạng thái | Kiểm tra sức khoẻ |
+| Node | Role | Status | Health checks |
 |---|---|---|---|
-| base-1 | common | healthy | ✔ dịch vụ chrony đang chạy<br>✔ dịch vụ prometheus-node-exporter đang chạy<br>✔ đồng bộ giờ (test_mode: máy thử không tới được NTP, chỉ kiểm tra chronyd chạy) |
-| prowler-1 | prowler | healthy | ✔ Prowler chạy được (prowler -v)<br>✔ lịch quét hằng ngày đã cài (cron)<br>✔ script quét và file cấu hình có sẵn |
-| selftest-1 | selftest | healthy | ✔ tích hợp: node-prowler -> Kafka (mTLS, khám phá qua máy chủ chung)<br>✔ chứng chỉ node do CA cụm cấp<br>✔ secret dùng chung giống nhau trên mọi node<br>✔ dịch vụ siem-selftest-1 đang chạy<br>✔ web selftest trả lời trên cổng 18081 |
+| base-1 | common | healthy | ✔ service chrony is running<br>✔ service prometheus-node-exporter is running<br>✔ time sync (test_mode: the test machine cannot reach NTP, only checks that chronyd runs) |
+| selftest-1 | selftest | healthy | ✔ integration: node-selftest -> Kafka (mTLS, discovered through the bootstrap server)<br>✔ node certificate issued by the cluster CA<br>✔ shared secret identical on every node<br>✔ service siem-selftest-1 is running<br>✔ selftest web answers on port 18081 |
 
-### node-kafka (172.17.0.2)
+Access details and versions:
 
-- Hệ điều hành: Ubuntu 24.04.5 LTS
-- Cách cài: native
+- **versions**: pinned (tested): Kafka 4.4.0, Wazuh 4.14, OpenBao 2.7.1, Keycloak 26.8.2, Velociraptor 0.77.2
+
+### node-prowler (172.17.0.4)
+
+- Operating system: Ubuntu 24.04.5 LTS
+- Deploy mode: native
+- Versions: latest stable releases at install time (UNTESTED)
+- Hardening: not applied
+- Logs to SIEM: direct to Wazuh
+- Registered: 2026-12-21 09:07:11 UTC; finished: 2026-12-21 09:10:51 UTC
+- Open ports: none
+
+| Node | Role | Status | Health checks |
+|---|---|---|---|
+| base-2 | common | healthy | ✔ service chrony is running<br>✔ service prometheus-node-exporter is running<br>✔ time sync (test_mode: the test machine cannot reach NTP, only checks that chronyd runs) |
+| prowler-1 | prowler | healthy | ✔ Prowler runs (prowler -v)<br>✔ daily scan installed (cron)<br>✔ scan script and configuration file present |
+| selftest-2 | selftest | healthy | ✔ integration: node-prowler -> Kafka (mTLS, discovered through the bootstrap server)<br>✔ node certificate issued by the cluster CA<br>✔ shared secret identical on every node<br>✔ service siem-selftest-2 is running<br>✔ selftest web answers on port 18082 |
+
+Access details and versions:
+
+- **versions**: latest stable (untested): Kafka 4.4.0 (pinned 4.4.0); OpenBao kept at 2.7.1 (latest release not found); Keycloak kept at 26.8.2 (latest release not found); Velociraptor kept at 0.77.2 (latest release not found); Warpgate kept at 0.17.0 (latest release not found); Helm kept at 4.2.0 (latest release not found); Harbor kept at 2.15.0 (latest release not found); Velero AWS plugin kept at v1.13.0 (latest release not found); Prowler 5.55.0 (pinned 5.*); OpenCanary 0.9.10 (pinned 0.9.*); MISP docker kept at auto (latest release not found); Shuffle kept at auto (latest release not found); DFIR-IRIS kept at auto (latest release not found); NetBox docker kept at auto (latest release not found); CISO Assistant kept at auto (latest release not found); DefectDojo kept at auto (latest release not found); Caldera kept at auto (latest release not found); Wazuh kept on the 4.14 branch (5.x changes the installation layout and is not supported yet); 
+
+### node-kafka (172.17.0.3)
+
+- Operating system: Ubuntu 24.04.5 LTS
+- Deploy mode: native
+- Versions: pinned, tested (versions.env)
 - Hardening: CIS Level 1
-- Log về SIEM: thẳng về Wazuh
-- Đăng ký: 2026-12-21 08:37:57 UTC; kết thúc: -
-- Cổng mở: 9092, 9093
+- Logs to SIEM: direct to Wazuh
+- Registered: 2026-12-21 09:07:13 UTC; finished: 2026-12-21 09:11:13 UTC
+- Open ports: 9092, 9093
 
-| Node | Vai trò | Trạng thái | Kiểm tra sức khoẻ |
+| Node | Role | Status | Health checks |
 |---|---|---|---|
-| base-2 | common | healthy | ✔ dịch vụ chrony đang chạy<br>✔ dịch vụ prometheus-node-exporter đang chạy<br>✔ đồng bộ giờ (test_mode: máy thử không tới được NTP, chỉ kiểm tra chronyd chạy) |
-| harden-1 | hardening | healthy | ✔ file sshd hợp lệ (sshd -t)<br>✔ cấu hình SSH CIS đã đặt<br>✔ tham số kernel CIS đã ghi<br>✔ luật audit CIS đã ghi<br>✔ tự cập nhật bản vá bảo mật bật<br>✔ có script hoàn tác<br>✔ phần kernel/iptables (test_mode: bỏ qua vì chạy trong container) |
-| harden-post-1 | hardening-post | healthy | ✔ thư mục cấu hình bộ cài chỉ root đọc được<br>✔ không còn file ghi được bởi mọi người trong /etc, /opt<br>✔ đã đo điểm Lynis sau hardening |
-| kafka-1 | kafka | healthy | ✔ dịch vụ kafka đang chạy<br>✔ cổng 9092 đang lắng nghe<br>✔ broker trả lời qua TLS hai chiều<br>✔ quorum KRaft có leader và đủ 1 voter<br>✔ ghi và đọc thử topic siem-healthcheck qua mTLS (RF=1) |
+| base-3 | common | healthy | ✔ service chrony is running<br>✔ service prometheus-node-exporter is running<br>✔ time sync (test_mode: the test machine cannot reach NTP, only checks that chronyd runs) |
+| harden-1 | hardening | healthy | ✔ sshd configuration valid (sshd -t)<br>✔ CIS SSH configuration in place<br>✔ CIS kernel parameters written<br>✔ CIS audit rules written<br>✔ automatic security updates enabled<br>✔ undo script present<br>✔ kernel/iptables part (test_mode: skipped inside a container) |
+| harden-post-1 | hardening-post | healthy | ✔ installer configuration directory readable by root only<br>✔ no world-writable files left in /etc, /opt<br>✔ Lynis measured after hardening |
+| kafka-1 | kafka | healthy | ✔ service kafka is running<br>✔ port 9092 is listening<br>✔ broker answers over mutual TLS<br>✔ KRaft quorum has a leader and 1 voters<br>✔ produce and consume on topic siem-healthcheck over mTLS (RF=1) |
 
-Máy chủ chung thử kết nối: 9092 đạt
+Port checks from the bootstrap server: 9092 ok
 
-Thông tin truy cập và phiên bản:
+Access details and versions:
 
-- **hardening**: CIS L1, Lynis 58 -> 65, chi tiết /var/lib/siem-installer/hardening/controls.tsv
-- **kafka_bootstrap**: 172.17.0.2:9092
+- **hardening**: CIS L1, Lynis 58 -> 65, details in /var/lib/siem-installer/hardening/controls.tsv
+- **kafka_bootstrap**: 172.17.0.3:9092
+- **versions**: pinned (tested): Kafka 4.4.0, Wazuh 4.14, OpenBao 2.7.1, Keycloak 26.8.2, Velociraptor 0.77.2
 
-### node-selftest (172.17.0.4)
+## Integration flows
 
-- Hệ điều hành: Ubuntu 24.04.5 LTS
-- Cách cài: native
-- Hardening: không áp dụng
-- Log về SIEM: thẳng về Wazuh
-- Đăng ký: 2026-12-21 08:37:58 UTC; kết thúc: -
-- Cổng mở: không
-
-| Node | Vai trò | Trạng thái | Kiểm tra sức khoẻ |
-|---|---|---|---|
-| base-3 | common | healthy | ✔ dịch vụ chrony đang chạy<br>✔ dịch vụ prometheus-node-exporter đang chạy<br>✔ đồng bộ giờ (test_mode: máy thử không tới được NTP, chỉ kiểm tra chronyd chạy) |
-| selftest-2 | selftest | healthy | ✔ tích hợp: node-selftest -> Kafka (mTLS, khám phá qua máy chủ chung)<br>✔ chứng chỉ node do CA cụm cấp<br>✔ secret dùng chung giống nhau trên mọi node<br>✔ dịch vụ siem-selftest-2 đang chạy<br>✔ web selftest trả lời trên cổng 18082 |
-
-## Luồng tích hợp
-
-| Luồng | Từ | Tới | Kết quả | Chi tiết |
+| Flow | From | To | Result | Detail |
 |---|---|---|---|---|
-| node-prowler -> Kafka (mTLS, khám phá qua máy chủ chung) | selftest | kafka | đã kiểm chứng | node-prowler -> 172.17.0.2:9092: gửi và đọc lại SIEME2E895bfae54bbf qua mTLS |
-| node-selftest -> Kafka (mTLS, khám phá qua máy chủ chung) | selftest | kafka | đã kiểm chứng | node-selftest -> 172.17.0.2:9092: gửi và đọc lại SIEME2E8117962f1696 qua mTLS |
+| node-prowler -> Kafka (mTLS, discovered through the bootstrap server) | selftest | kafka | verified | node-prowler -> 172.17.0.3:9092: produced and read back SIEME2E60c3f45ffcc1 over mTLS |
+| node-selftest -> Kafka (mTLS, discovered through the bootstrap server) | selftest | kafka | verified | node-selftest -> 172.17.0.3:9092: produced and read back SIEME2Eedb8c215722c over mTLS |
 
-## Điểm Lynis
+## Lynis scores
 
-| Máy | Trước | Sau |
+| Machine | Before | After |
 |---|---|---|
 | node-kafka | 58 | 65 |
 
-Chi tiết từng mục CIS (áp dụng hoặc bỏ qua kèm lý do) nằm trong `/var/lib/siem-installer/hardening/controls.tsv` trên từng máy và trong nhật ký cài.
+Per-control CIS details (applied, or skipped with the reason) are in `/var/lib/siem-installer/hardening/controls.tsv` on each machine and in the install log.

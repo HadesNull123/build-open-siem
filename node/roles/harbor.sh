@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# Harbor (CNCF, Apache 2.0): kho image nội bộ, quét lỗ hổng bằng Trivy, ký image. HTTPS cổng 8445.
+# Harbor (CNCF, Apache 2.0): internal image registry, Trivy vulnerability scanning, image signing. HTTPS on port 8445.
 # shellcheck disable=SC2034
 STEPS=(docker download config install)
 D=/opt/siem/harbor
 s_docker() { install_docker; }
 s_download() {
   [[ -x "$D/install.sh" ]] && return 0
-  url_exists "$HARBOR_URL" || die "Không thấy $HARBOR_URL, sửa HARBOR_VERSION"
+  url_exists "$HARBOR_URL" || die "$HARBOR_URL not found, fix HARBOR_VERSION"
   download "$HARBOR_URL" /tmp/harbor.tgz
   mkdir -p /opt/siem; tar xzf /tmp/harbor.tgz -C /opt/siem; rm -f /tmp/harbor.tgz
 }
@@ -34,9 +34,9 @@ PY
 }
 s_install() {
   (cd "$D" && ./install.sh --with-trivy)
-  wait_http "https://127.0.0.1:8445/api/v2.0/health" 600 -k || die "Harbor chưa khoẻ"
+  wait_http "https://127.0.0.1:8445/api/v2.0/health" 600 -k || die "Harbor is not healthy"
   publish_fact harbor_url "https://$(my_ip):8445/ (user admin, secrets/harbor/admin_password)"
 }
 role_health() {
-  hc "Harbor báo mọi thành phần khoẻ" bash -c "curl -fsS -k https://127.0.0.1:8445/api/v2.0/health | python3 -c 'import json,sys;sys.exit(0 if json.load(sys.stdin)[\"status\"]==\"healthy\" else 1)'"
+  hc "Harbor reports every component healthy" bash -c "curl -fsS -k https://127.0.0.1:8445/api/v2.0/health | python3 -c 'import json,sys;sys.exit(0 if json.load(sys.stdin)[\"status\"]==\"healthy\" else 1)'"
 }

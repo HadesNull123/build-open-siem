@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Prowler (Apache 2.0): kiểm tra cấu hình AWS/Azure/GCP/Kubernetes theo CIS, chạy hằng ngày.
-# Chỉ đưa phát hiện FAIL mức High/Critical thành JSON lines cho Wazuh agent đọc.
-# Thông tin đăng nhập cloud đặt trong /etc/siem-prowler.env (chỉ cấp quyền đọc), xem README.
+# Prowler (Apache 2.0): daily CIS checks of AWS/Azure/GCP/Kubernetes configuration.
+# Only FAIL findings of High/Critical severity are written as JSON lines for the Wazuh agent to read.
+# Cloud credentials go in /etc/siem-prowler.env (read-only permissions), see the README.
 # shellcheck disable=SC2034
 STEPS=(venv install schedule agent_config)
 V=/opt/prowler
@@ -21,16 +21,16 @@ s_install() {
 s_schedule() {
   mkdir -p /var/log/prowler
   [[ -f /etc/siem-prowler.env ]] || cat >/etc/siem-prowler.env <<'ENV'
-# Nhà cung cấp cần quét, cách nhau dấu cách: aws azure gcp kubernetes
+# Providers to scan, space separated: aws azure gcp kubernetes
 PROWLER_PROVIDERS="kubernetes"
-# Với aws: dùng AWS_PROFILE hoặc AWS_ACCESS_KEY_ID/AWS_SECRET_ACCESS_KEY của user chỉ có quyền SecurityAudit
-# Với kubernetes: KUBECONFIG trỏ tới file kubeconfig chỉ đọc
+# For aws: AWS_PROFILE or AWS_ACCESS_KEY_ID/AWS_SECRET_ACCESS_KEY of a user with the SecurityAudit policy only
+# For kubernetes: KUBECONFIG pointing to a read-only kubeconfig file
 KUBECONFIG=/root/.kube/config
 ENV
   chmod 600 /etc/siem-prowler.env
   cat >/usr/local/sbin/siem-prowler-scan <<'SH'
 #!/usr/bin/env bash
-# Chạy Prowler cho từng nhà cung cấp, rồi tách phát hiện FAIL mức High/Critical thành JSON lines
+# Run Prowler for each provider, then split FAIL findings of High/Critical severity into JSON lines
 set -uo pipefail
 set -a; . /etc/siem-prowler.env; set +a
 out=/var/log/prowler; ts=$(date -u +%Y%m%d%H%M)
@@ -73,7 +73,7 @@ WantedBy=timers.target
 UNIT
   if has_systemd; then systemctl daemon-reload; systemctl enable --now siem-prowler.timer; else
     echo '30 2 * * * root /usr/local/sbin/siem-prowler-scan' >/etc/cron.d/siem-prowler
-    warn "Không có systemd: lập lịch bằng cron"
+    warn "No systemd: scheduling with cron"
   fi
 }
 
@@ -87,11 +87,11 @@ XML
 }
 
 role_health() {
-  hc "Prowler chạy được (prowler -v)" prowler -v
+  hc "Prowler runs (prowler -v)" prowler -v
   if has_systemd; then
-    hc "lịch quét hằng ngày đã bật" systemctl is-enabled --quiet siem-prowler.timer
+    hc "daily scan timer enabled" systemctl is-enabled --quiet siem-prowler.timer
   else
-    hc "lịch quét hằng ngày đã cài (cron)" test -f /etc/cron.d/siem-prowler
+    hc "daily scan installed (cron)" test -f /etc/cron.d/siem-prowler
   fi
-  hc "script quét và file cấu hình có sẵn" test -x /usr/local/sbin/siem-prowler-scan -a -f /etc/siem-prowler.env
+  hc "scan script and configuration file present" test -x /usr/local/sbin/siem-prowler-scan -a -f /etc/siem-prowler.env
 }

@@ -21,7 +21,7 @@ JSON
 (umask 077; "$PY" -c 'import secrets;print(secrets.token_urlsafe(24))' >"$WORK/vault.pass")
 "$PY" "$ROOT/server/siemctl" --data "$DATA" init --url "https://$BR:8443" --name e2e --plan "$WORK/plan.json" \
   --yes --test-mode --passphrase-file "$WORK/vault.pass" | tee "$WORK/init.txt"
-grep -A1 'MẬT KHẨU CÀI ĐẶT' "$WORK/init.txt" | tail -1 | tr -d ' ' >"$WORK/token"
+grep -A1 'INSTALL PASSWORD' "$WORK/init.txt" | tail -1 | tr -d ' ' >"$WORK/token"
 PIN="$(grep -o "sha256//[^']*" "$WORK/init.txt" | head -1)"
 "$PY" "$ROOT/server/siemctl" --data "$DATA" serve --passphrase-file "$WORK/vault.pass" >"$WORK/server.log" 2>&1 &
 SERVER=$!

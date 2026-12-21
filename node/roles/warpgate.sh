@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
-# Warpgate (Apache 2.0): cổng truy cập đặc quyền SSH/HTTP/MySQL/PostgreSQL, ghi lại phiên.
-# Sau khi cài, nối đăng nhập qua Keycloak (OIDC) trong giao diện Warpgate.
+# Warpgate (Apache 2.0): privileged access gateway for SSH/HTTP/MySQL/PostgreSQL with session recording.
+# After the install, wire login through Keycloak (OIDC) in the Warpgate UI.
 # shellcheck disable=SC2034
 STEPS=(download setup service)
 CFG=/etc/warpgate.yaml
 
 s_download() {
   if [[ ! -x /usr/local/bin/warpgate ]]; then
-    url_exists "$WARPGATE_URL" || die "Không thấy $WARPGATE_URL, sửa WARPGATE_* trong versions.env"
+    url_exists "$WARPGATE_URL" || die "$WARPGATE_URL not found, fix WARPGATE_* in versions.env"
     download "$WARPGATE_URL" /usr/local/bin/warpgate
     chmod 755 /usr/local/bin/warpgate
   fi
@@ -15,14 +15,14 @@ s_download() {
 }
 
 s_setup() {
-  [[ -s "$CFG" ]] && { echo "Đã có $CFG"; return 0; }
+  [[ -s "$CFG" ]] && { echo "$CFG already exists"; return 0; }
   mkdir -p /var/lib/warpgate
   local pw; pw="$(need_secret warpgate/admin_password 24)"
-  # unattended-setup: tên tham số có thể khác giữa các bản, xem "warpgate unattended-setup --help"
+  # unattended-setup: parameter names can differ between releases, see "warpgate unattended-setup --help"
   if ! WARPGATE_ADMIN_PASSWORD="$pw" warpgate --config "$CFG" unattended-setup \
       --data-path /var/lib/warpgate --http-port 8888 --ssh-port 2222 --record-sessions; then
     warpgate --config "$CFG" unattended-setup --help || true
-    die "Không chạy được unattended-setup của Warpgate. Chạy tay: warpgate --config $CFG setup, rồi chạy lại script."
+    die "Warpgate unattended-setup failed. Run by hand: warpgate --config $CFG setup, then run the script again."
   fi
   chmod 600 "$CFG"
 }
@@ -47,5 +47,5 @@ role_health() {
   hc_svc warpgate
   hc_port 8888
   hc_port 2222
-  hc "giao diện Warpgate trả lời" bash -c "curl -sk -o /dev/null -w '%{http_code}' https://127.0.0.1:8888/ | grep -qE '^(200|302|401)$'"
+  hc "Warpgate UI answers" bash -c "curl -sk -o /dev/null -w '%{http_code}' https://127.0.0.1:8888/ | grep -qE '^(200|302|401)$'"
 }

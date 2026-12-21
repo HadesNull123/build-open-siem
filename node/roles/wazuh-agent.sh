@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# Wazuh agent: giám sát chính máy này và đọc thêm log do các vai trò khác khai báo (agent.d/*.xml).
+# Wazuh agent: monitors this machine and reads extra logs declared by other roles (agent.d/*.xml).
 # shellcheck disable=SC2034
 STEPS=(wait_manager repo install e2e_source localfiles)
 OSSEC=/var/ossec
 
 s_wait_manager() {
-  note "Chờ Wazuh manager master sẵn sàng"
+  note "Waiting for the Wazuh manager master"
   kv_wait wazuh/server/wazuh-1/ready 21600 >/dev/null
 }
 
@@ -20,11 +20,11 @@ managers() { peers wazuh-server | awk '{printf "%s%s", (NR>1?",":""), $3}'; }
 master_ip() { peers wazuh-server | awk '$1==1{print $3}'; }
 
 s_install() {
-  if pkg_installed wazuh-agent; then echo "Agent đã cài"; else
+  if pkg_installed wazuh-agent; then echo "Agent already installed"; else
     local pw mgrs master
     pw="$(need_secret common/wazuh_enrollment_password)"
     mgrs="$(managers)"; master="$(master_ip)"
-    [[ -n "$mgrs" && -n "$master" ]] || die "Chưa có địa chỉ Wazuh manager"
+    [[ -n "$mgrs" && -n "$master" ]] || die "No Wazuh manager address yet"
     WAZUH_MANAGER="$mgrs" WAZUH_REGISTRATION_SERVER="$master" WAZUH_REGISTRATION_PASSWORD="$pw" \
     WAZUH_AGENT_NAME="$(hostname -s)" \
       apt_install "wazuh-agent=${WAZUH_AGENT_VERSION}"
@@ -33,7 +33,7 @@ s_install() {
 }
 
 s_e2e_source() {
-  # File log riêng cho sự kiện thử đầu-cuối: agent -> manager -> indexer (-> IRIS)
+  # Dedicated log file for end-to-end test events: agent -> manager -> indexer (-> IRIS)
   touch /var/log/siem-e2e.log; chmod 640 /var/log/siem-e2e.log
   agent_dropin siem-e2e <<'XML'
   <localfile>
@@ -46,7 +46,7 @@ XML
 
 s_localfiles() {
   local conf="$OSSEC/etc/ossec.conf"
-  # Xoá khối cũ do bộ cài thêm rồi ghi lại từ agent.d
+  # Remove the block previously added by the installer, then rewrite it from agent.d
   sed -i '/<!-- siem-installer:agent.d BEGIN -->/,/<!-- siem-installer:agent.d END -->/d' "$conf"
   if compgen -G "$SIEM_ETC/agent.d/*.xml" >/dev/null; then
     {
@@ -70,5 +70,5 @@ emit_e2e() {
 role_health() {
   emit_e2e
   hc_svc wazuh-agent
-  hc "agent đã kết nối manager" grep -q "status='connected'" "$OSSEC/var/run/wazuh-agentd.state"
+  hc "agent connected to the manager" grep -q "status='connected'" "$OSSEC/var/run/wazuh-agentd.state"
 }

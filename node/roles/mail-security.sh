@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Rspamd (Apache 2.0) + ClamAV (GPLv2) lọc thư rác/mã độc cho MTA, parsedmarc (Apache 2.0) đọc báo cáo DMARC.
-# Nối MTA (Postfix...) vào Rspamd bằng milter 127.0.0.1:11332 (xem README). parsedmarc cần hộp thư nhận báo cáo:
-# điền /etc/parsedmarc.ini rồi bật siem-parsedmarc.timer.
+# Rspamd (Apache 2.0) + ClamAV (GPLv2) filter spam and malware for an MTA, parsedmarc (Apache 2.0) reads DMARC reports.
+# Connect the MTA (Postfix...) to Rspamd with the milter 127.0.0.1:11332 (see the README). parsedmarc needs the mailbox that
+# receives the reports: fill in /etc/parsedmarc.ini, then enable siem-parsedmarc.timer.
 # shellcheck disable=SC2034
 STEPS=(packages rspamd_av parsedmarc agent_config)
 s_packages() { apt_install rspamd redis-server clamav clamav-daemon clamav-freshclam python3-venv; }
@@ -25,7 +25,7 @@ CONF
 s_parsedmarc() {
   [[ -x /opt/parsedmarc/bin/parsedmarc ]] || { python3 -m venv /opt/parsedmarc; /opt/parsedmarc/bin/pip install -q parsedmarc; }
   [[ -f /etc/parsedmarc.ini ]] || cat >/etc/parsedmarc.ini <<'INI'
-; Điền hộp thư nhận báo cáo DMARC (rua) rồi: systemctl enable --now siem-parsedmarc.timer
+; Fill in the mailbox receiving DMARC (rua) reports, then: systemctl enable --now siem-parsedmarc.timer
 [general]
 save_aggregate = True
 save_forensic = True
@@ -49,7 +49,7 @@ OnCalendar=hourly
 [Install]
 WantedBy=timers.target
 UNIT
-  integration "parsedmarc -> Wazuh (báo cáo DMARC)" mail-security wazuh-server manual "Điền /etc/parsedmarc.ini rồi bật siem-parsedmarc.timer"
+  integration "parsedmarc -> Wazuh (DMARC reports)" mail-security wazuh-server manual "Fill in /etc/parsedmarc.ini, then enable siem-parsedmarc.timer"
 }
 s_agent_config() {
   agent_dropin mail-security <<'XML'
@@ -66,6 +66,6 @@ XML
 role_health() {
   hc_svc rspamd
   hc_svc clamav-daemon
-  hc "Rspamd nối được ClamAV" bash -c 'rspamadm configtest >/dev/null && test -S /var/run/clamav/clamd.ctl'
-  hc "parsedmarc cài được" /opt/parsedmarc/bin/parsedmarc --version
+  hc "Rspamd reaches ClamAV" bash -c 'rspamadm configtest >/dev/null && test -S /var/run/clamav/clamd.ctl'
+  hc "parsedmarc installed" /opt/parsedmarc/bin/parsedmarc --version
 }

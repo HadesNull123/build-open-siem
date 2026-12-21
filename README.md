@@ -10,8 +10,6 @@
 ![Hardening](https://img.shields.io/badge/hardening-CIS%20L1%2FL2-success)
 ![Status](https://img.shields.io/badge/status-beta-orange)
 
-> The installer's own console messages, web dashboard and generated report are currently in Vietnamese (the language of the first users). English localisation is on the roadmap; pull requests are welcome.
-
 ---
 
 ## Contents
@@ -27,6 +25,7 @@
 - [Log shipping and forwarders](#log-shipping-and-forwarders)
 - [Integrations and end-to-end verification](#integrations-and-end-to-end-verification)
 - [Exporting install scripts](#exporting-install-scripts)
+- [Version mode: pinned or latest](#version-mode-pinned-or-latest)
 - [Sizing presets](#sizing-presets)
 - [Deployment report and teardown](#deployment-report-and-teardown)
 - [What has been tested](#what-has-been-tested)
@@ -155,7 +154,7 @@ sudo SIEM_INSTALL_TOKEN_FILE=/root/siem-token bash /tmp/siem-install.sh \
   --role wazuh-indexer --yes --harden --cis-level 1 --ship-logs yes --forwarder direct
 ```
 
-Useful flags: `--list`, `--role a,b`, `--harden/--no-harden`, `--cis-level 1|2`, `--ssh-key-only`, `--deploy-mode auto|native|docker`, `--ship-logs yes|no`, `--forwarder vector-1|direct`, `--force`, `--no-wait`, `--verbose`.
+Useful flags: `--list`, `--role a,b`, `--harden/--no-harden`, `--cis-level 1|2`, `--ssh-key-only`, `--deploy-mode auto|native|docker`, `--ship-logs yes|no`, `--forwarder vector-1|direct`, `--versions pinned|latest`, `--force`, `--no-wait`, `--verbose`.
 
 ### 3. Watch, verify, hand over, delete
 
@@ -278,7 +277,7 @@ Every component is open source and actively maintained at the time of writing (D
 
 Deliberately **not** used: HashiCorp Vault (BSL since 2023, replaced by OpenBao), MinIO community edition (maintenance mode since late 2025), Teleport binaries v16+ (commercial licence for larger companies, replaced by Warpgate), Bitnami images (free images withdrawn in 2025), TheHive 5 (no longer open source).
 
-Versions are pinned in [`node/versions.env`](node/versions.env). Lines marked `KIỂM TRA` ("check") could not be verified at writing time; the scripts stop with a clear message if a download URL does not exist.
+Versions are pinned in [`node/versions.env`](node/versions.env). Lines marked `VERIFY` could not be confirmed at writing time; the scripts stop with a clear message if a download URL does not exist. See [Version mode](#version-mode-pinned-or-latest) to install the latest stable releases instead.
 
 ## Security model
 
@@ -357,13 +356,25 @@ From the dashboard (admin) or `siemctl export-scripts`:
 | `all` | One all-in-one script with the full role menu |
 | `--group` | Predefined systems: `wazuh-all-in-one`, `identity-access`, `soar-ir`, `network-sensor`, `threat-intel`, `cloud-posture`, `kubernetes-security`, `asset-grc`, `devsecops`, `vuln-management`, `email-security`, `purple-team`, `monitoring` |
 
-Each script embeds only the role scripts it needs, checks it runs as root, asks about hardening and log shipping (or uses the defaults chosen at export: `--harden`, `--cis-level`, `--deploy-mode`, `--ship-logs`, `--forwarder`), and still registers with the bootstrap server for discovery, secrets and verification.
+Each script embeds only the role scripts it needs, checks it runs as root, asks about hardening and log shipping (or uses the defaults chosen at export: `--harden`, `--cis-level`, `--deploy-mode`, `--ship-logs`, `--forwarder`, `--versions`), and still registers with the bootstrap server for discovery, secrets and verification.
 
 ```bash
 siemctl export-scripts --mode combined --roles kafka,prowler --harden yes --cis-level 1 --forwarder direct --out-dir ./scripts
 siemctl export-scripts --mode single --group wazuh-all-in-one --out-dir ./scripts
 siemctl export-scripts --mode all --out-dir ./scripts
+siemctl export-scripts --mode single --roles openbao --versions latest --out-dir ./scripts
 ```
+
+### Version mode: pinned or latest
+
+| Mode | What gets installed | When to use it |
+|---|---|---|
+| `pinned` (default) | The versions in [`node/versions.env`](node/versions.env), the ones this release was written and tested against | Production |
+| `latest` | The newest **stable** release of each component, looked up on the node at install time: GitHub "latest release" (never a pre-release or draft), PyPI for pip packages, `downloads.apache.org` for Kafka. Tags containing `rc`, `beta` or `alpha` are refused. | Labs, or to check whether a newer release still works |
+
+`latest` is **untested**: a new release can change its configuration format and break a step or an integration. The web UI shows a warning when you pick it, the node's dashboard line says `versions: latest (untested)`, and the deployment report lists the exact version of each component that was used. Components whose latest release cannot be looked up keep their pinned version. The resolved versions are saved on the node (`/var/lib/siem-installer/versions-latest.env`), so re-running the installer does not jump to a newer release half way. Wazuh stays on the 4.14 branch in both modes, because Wazuh 5.0 changes the installation layout.
+
+Choose it in the export panel (**Versions**), with `siemctl export-scripts --versions latest`, or on the node with `install.sh --versions latest`.
 
 ## Sizing presets
 
@@ -387,6 +398,7 @@ Tested in a sandbox (Ubuntu 24.04 containers, no systemd, no real hardware), wit
 - Bootstrap in Docker: `install-bootstrap.sh` end to end (build, init, start, unlock), login page with random usernames, admin/viewer permissions, logout, session cookie flags, container hardening (non-root, read-only, no capabilities), no secrets in Docker logs, the data volume or the database.
 - Bootstrap (venv): `init` with vault passphrase, `serve`, pinned-key download, install-password auth, export in all three modes, report generation, encrypted export, secret-free DB and event log.
 - Real installs: Apache Kafka 4.4 KRaft with mutual TLS (native), Prowler in a virtualenv, CIS hardening role (kernel and firewall parts recorded as skipped inside containers), common role, selftest role; cross-node Kafka produce/consume over mTLS discovered through the bootstrap server.
+- Version mode: one node installed with `--versions latest` (Prowler resolved to the latest PyPI release, 5.55.0 at test time; components whose release page the sandbox could not reach kept their pinned version with a warning), the others pinned; the report shows the versions per node. The stable-tag filter refuses `-rc`, `-beta` and `-alpha` tags.
 - Static checks: `bash -n` and ShellCheck on every script, pyflakes on the Python code.
 
 Not tested in the sandbox (needs real VMs, systemd, kernel access or hosts blocked by the sandbox): Wazuh (packages.wazuh.com), Docker-based roles, Kubernetes, Suricata/Zeek capture, OpenBao, Keycloak, Velociraptor, Warpgate, OpenCanary, monitoring and all the phase 0/3/4/6 extras. Treat them as **beta** and run them in a lab first. Issues and pull requests with lab results are very welcome.
@@ -414,7 +426,6 @@ A sample deployment report generated by the test run is in [docs/sample-report/]
 
 ## Roadmap and known limitations
 
-- English localisation of console messages, dashboard and report.
 - Wazuh 5.0 support (released 15 December 2026; new installer paths, no Filebeat). This release targets the maintained 4.14 branch.
 - RHEL/Rocky support; air-gapped mirrors.
 - Automatic Shuffle workflow creation, OIDC for Wazuh dashboard, Warpgate and MISP.

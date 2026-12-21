@@ -1,9 +1,9 @@
 <!doctype html>
-<html lang="vi">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Đăng nhập · Build Open SIEM</title>
+<title>Sign in · Build Open SIEM</title>
 <style>
   :root { --bg:#0f1419; --panel:#182029; --line:#2a3542; --text:#e6edf3; --muted:#8b98a5; --bad:#f85149; --info:#58a6ff; }
   * { box-sizing: border-box; }
@@ -21,12 +21,12 @@
 <body>
 <form id="f" autocomplete="off">
   <h1>Build Open SIEM</h1>
-  <p>Máy chủ cài đặt chung. Tên đăng nhập và mật khẩu được in một lần lúc khởi tạo.</p>
-  <label for="u">Tên đăng nhập</label>
+  <p>Bootstrap server. The username and password were printed once at initialisation.</p>
+  <label for="u">Username</label>
   <input id="u" name="username" required autofocus>
-  <label for="p">Mật khẩu</label>
+  <label for="p">Password</label>
   <input id="p" name="password" type="password" required>
-  <button type="submit">Đăng nhập</button>
+  <button type="submit">Sign in</button>
   <div id="err"></div>
 </form>
 <script>
@@ -36,7 +36,7 @@ document.getElementById("f").addEventListener("submit", async ev => {
   const r = await fetch("/ui/login", {method: "POST", headers: {"Content-Type": "application/json"},
     body: JSON.stringify({username: document.getElementById("u").value, password: document.getElementById("p").value})});
   if (r.ok) { location.href = "/"; return; }
-  try { err.textContent = (await r.json()).detail; } catch (e) { err.textContent = "Lỗi " + r.status; }
+  try { err.textContent = (await r.json()).detail; } catch (e) { err.textContent = "Error " + r.status; }
 });
 </script>
 </body>

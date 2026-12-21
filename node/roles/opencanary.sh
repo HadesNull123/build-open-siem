@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# OpenCanary: bẫy giả FTP, Telnet, HTTP, MySQL. Mọi kết nối được ghi JSON để Wazuh agent gửi về (cảnh báo mức cao).
+# OpenCanary: fake FTP, Telnet, HTTP and MySQL services. Every connection is logged as JSON for the Wazuh agent to send (high-level alert).
 # shellcheck disable=SC2034
 STEPS=(venv config service agent_config)
 V=/opt/opencanary

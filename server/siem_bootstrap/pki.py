@@ -1,4 +1,4 @@
-"""CA riêng cho cụm SIEM, chứng chỉ cho máy chủ chung và cho từng node."""
+"""Private CA for the SIEM cluster, certificates for the bootstrap server and for each node."""
 from __future__ import annotations
 
 import base64
@@ -55,7 +55,7 @@ def create_ca(cluster_name: str, days: int = 3650) -> tuple[bytes, bytes]:
 def issue_cert(ca_cert_pem: bytes, ca_key_pem: bytes, common_name: str,
                dns_names: list[str], ips: list[str], days: int = 825,
                rsa: bool = False) -> tuple[bytes, bytes]:
-    """Cấp chứng chỉ dùng được cho cả server và client (mTLS)."""
+    """Issue a certificate usable for both server and client authentication (mTLS)."""
     ca_cert = x509.load_pem_x509_certificate(ca_cert_pem)
     ca_key = serialization.load_pem_private_key(ca_key_pem, password=None)
     if rsa:
@@ -99,7 +99,7 @@ def issue_cert(ca_cert_pem: bytes, ca_key_pem: bytes, common_name: str,
 
 
 def spki_pin(cert_pem: bytes) -> str:
-    """Giá trị cho curl --pinnedpubkey 'sha256//...'."""
+    """Value for curl --pinnedpubkey 'sha256//...'."""
     cert = x509.load_pem_x509_certificate(cert_pem)
     der = cert.public_key().public_bytes(
         serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)
@@ -111,7 +111,7 @@ def cert_fingerprint(cert_pem: bytes) -> str:
     return cert.fingerprint(hashes.SHA256()).hex(":").upper()
 
 
-# ---- mật khẩu / token ----
+# ---- passwords / tokens ----
 _ITER = 310_000
 
 
@@ -133,7 +133,7 @@ def verify_secret(value: str, stored: str) -> bool:
 
 
 def fast_hash(value: str) -> str:
-    """Hash cho token node (token ngẫu nhiên 256 bit nên không cần PBKDF2)."""
+    """Hash for node tokens (random 256-bit tokens, so PBKDF2 is not needed)."""
     return hashlib.sha256(value.encode()).hexdigest()
 
 
@@ -142,10 +142,10 @@ def gen_token(nbytes: int = 24) -> str:
 
 
 def gen_password(length: int = 24) -> str:
-    # Chỉ dùng ký tự an toàn cho shell, YAML, URL và file .env
+    # Only characters that are safe in shell, YAML, URLs and .env files
     alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789"
     pw = "".join(secrets.choice(alphabet) for _ in range(length - 2))
-    # Nhiều phần mềm đòi có chữ hoa, chữ thường, số và ký tự đặc biệt
+    # Many products require upper case, lower case, a digit and a special character
     return pw + secrets.choice("23456789") + secrets.choice(".-_")
 
 
@@ -155,13 +155,13 @@ def gen_alnum(length: int) -> str:
 
 
 def gen_username(prefix: str) -> str:
-    """Tên đăng nhập ngẫu nhiên, ví dụ admin-k7q2xm: không ai đoán trước được tên tài khoản."""
+    """Random username such as admin-k7q2xm, so the account name cannot be guessed."""
     alphabet = "abcdefghjkmnpqrstuvwxyz23456789"
     return prefix + "-" + "".join(secrets.choice(alphabet) for _ in range(6))
 
 
 def gen_install_password() -> str:
-    """Mật khẩu cài đặt dễ đọc, dễ gõ: 6 nhóm 4 ký tự (khoảng 124 bit)."""
+    """Install password that is easy to read and type: 6 groups of 4 characters (about 124 bits)."""
     alphabet = "abcdefghijkmnpqrstuvwxyz23456789"
     groups = ["".join(secrets.choice(alphabet) for _ in range(4)) for _ in range(6)]
     return "-".join(groups)

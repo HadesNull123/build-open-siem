@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Cảm biến mạng: Suricata (IDS, luật ET Open) + Zeek (log giao thức). Wazuh agent đọc eve.json và log Zeek.
-# Card mạng nhận bản sao lưu lượng (SPAN/TAP/Traffic Mirroring) đặt bằng biến SIEM_SENSOR_IFACE khi chạy install.sh;
-# không đặt thì dùng card có route mặc định (chỉ hợp cho thử nghiệm).
+# Network sensor: Suricata (IDS, ET Open rules) + Zeek (protocol logs). The Wazuh agent reads eve.json and the Zeek logs.
+# The interface receiving the traffic copy (SPAN/TAP/Traffic Mirroring) is set with SIEM_SENSOR_IFACE when running install.sh;
+# without it the interface of the default route is used (only suitable for testing).
 # shellcheck disable=SC2034
 STEPS=(iface suricata rules zeek agent_config)
 
@@ -10,10 +10,10 @@ iface() { cat "$SIEM_STATE/sensor/iface"; }
 s_iface() {
   local i="${SIEM_SENSOR_IFACE:-}"
   [[ -n "$i" ]] || i="$(ip -4 route show default | awk '{print $5; exit}')"
-  ip link show "$i" >/dev/null || die "Không có card mạng $i"
+  ip link show "$i" >/dev/null || die "No network interface $i"
   echo "$i" >"$SIEM_STATE/sensor/iface"
   ip link set "$i" promisc on || true
-  note "Cảm biến nghe trên card $i"
+  note "Sensor listening on interface $i"
 }
 
 s_suricata() {
@@ -26,7 +26,7 @@ s_suricata() {
   local i cidr y=/etc/suricata/suricata.yaml
   i="$(iface)"; cidr="$(plan_opt trusted_cidr)"
   sed -i "s|^IFACE=.*|IFACE=$i|" /etc/default/suricata 2>/dev/null || true
-  # af-packet: thay card đầu tiên trong mục af-packet
+  # af-packet: replace the first interface in the af-packet section
   python3 - "$y" "$i" "$cidr" <<'PY'
 import re, sys
 y, iface, cidr = sys.argv[1:]
@@ -89,11 +89,11 @@ XML
 }
 
 role_health() {
-  # Sự kiện thử: trang testmynids.org trả nội dung khớp luật ET/GPL "id check returned root"
+  # Test event: testmynids.org returns content matching the ET/GPL rule "id check returned root"
   curl -s --max-time 10 http://testmynids.org/uid/index.html >/dev/null 2>&1 || true
   kv_put "e2e/sensor/$(hostname -s)" "id check returned root"
   hc_svc suricata
-  hc "Suricata đã nạp luật" test -s /var/lib/suricata/rules/suricata.rules
-  hc "eve.json có ghi mới trong 15 phút" bash -c 'test -n "$(find /var/log/suricata/eve.json -mmin -15 2>/dev/null)"'
-  hc "Zeek đang chạy" bash -c '/opt/zeek/bin/zeekctl status | grep -q running'
+  hc "Suricata rules loaded" test -s /var/lib/suricata/rules/suricata.rules
+  hc "eve.json written in the last 15 minutes" bash -c 'test -n "$(find /var/log/suricata/eve.json -mmin -15 2>/dev/null)"'
+  hc "Zeek is running" bash -c '/opt/zeek/bin/zeekctl status | grep -q running'
 }

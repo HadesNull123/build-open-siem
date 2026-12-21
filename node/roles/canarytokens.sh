@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Canarytokens tự host (thinkst/canarytokens-docker, BSD): tạo "bẫy" (link, file, DNS) báo động khi bị mở.
-# Cần một tên miền giao cho máy này làm DNS (đặt SIEM_CANARY_DOMAIN khi chạy install.sh).
+# Self-hosted Canarytokens (thinkst/canarytokens-docker, BSD): decoys (links, files, DNS) that alert when opened.
+# Needs a domain delegated to this machine for DNS (set SIEM_CANARY_DOMAIN when running install.sh).
 # shellcheck disable=SC2034
 STEPS=(docker fetch env start)
 D=/opt/siem/canarytokens
@@ -16,12 +16,12 @@ s_env() {
   env_set "$D/switchboard.env" CANARY_PUBLIC_DOMAIN "$dom"
   env_set "$D/switchboard.env" CANARY_ALERT_EMAIL_FROM_ADDRESS "canary@$dom"
   chmod 600 "$D"/*.env
-  publish_fact canarytokens "http://$(my_ip)/generate (tên miền $dom cần trỏ NS về máy này)"
+  publish_fact canarytokens "http://$(my_ip)/generate (domain $dom must have its NS pointing to this machine)"
 }
-s_start() { (cd "$D" && docker compose pull -q && docker compose up -d); wait_http http://127.0.0.1/generate 600 || die "Canarytokens chưa trả lời"; }
+s_start() { (cd "$D" && docker compose pull -q && docker compose up -d); wait_http http://127.0.0.1/generate 600 || die "Canarytokens did not answer"; }
 role_health() {
-  hc "mọi container Canarytokens đang chạy" compose_running "$D"
-  hc_http "trang tạo token trả lời" http://127.0.0.1/generate
+  hc "every Canarytokens container is running" compose_running "$D"
+  hc_http "token generation page answers" http://127.0.0.1/generate
   integration "Canarytokens -> Wazuh/IRIS (webhook)" canarytokens wazuh-server manual \
-    "Mỗi token khi tạo đặt webhook về Shuffle hoặc email của đội trực"
+    "Set a webhook to Shuffle or the on-call email on every token you create"
 }

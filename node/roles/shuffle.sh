@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Shuffle (SOAR) bằng docker compose của dự án. Tài khoản admin tạo ở lần đăng nhập đầu tiên: làm ngay sau khi cài.
+# Shuffle (SOAR) with the project's docker compose. The admin account is created at the first login: do it right after the install.
 # shellcheck disable=SC2034
 STEPS=(docker fetch prepare start)
 D=/opt/siem/shuffle
@@ -8,7 +8,7 @@ s_docker() { install_docker; }
 s_fetch() {
   local tag="$SHUFFLE_TAG"
   [[ "$tag" == auto ]] && tag="$(git_latest_tag "$SHUFFLE_REPO" "$SHUFFLE_TAG_PATTERN")"
-  [[ -n "$tag" ]] || die "Không tìm được tag Shuffle"
+  [[ -n "$tag" ]] || die "Could not find a Shuffle tag"
   git_checkout "$SHUFFLE_REPO" "$D" "$tag"
   publish_fact shuffle_tag "$tag"
 }
@@ -23,10 +23,10 @@ s_prepare() {
 }
 s_start() {
   (cd "$D" && docker compose pull -q && docker compose up -d)
-  wait_http https://127.0.0.1:3443/ 900 -k || die "Shuffle chưa trả lời sau 15 phút"
-  publish_fact shuffle_url "https://$(my_ip):3443/ (tạo tài khoản admin ở lần đăng nhập đầu)"
+  wait_http https://127.0.0.1:3443/ 900 -k || die "Shuffle did not answer after 15 minutes"
+  publish_fact shuffle_url "https://$(my_ip):3443/ (create the admin account at the first login)"
 }
 role_health() {
-  hc "mọi container Shuffle đang chạy" compose_running "$D"
-  hc_http "giao diện Shuffle trả lời" https://127.0.0.1:3443/ -k
+  hc "every Shuffle container is running" compose_running "$D"
+  hc_http "Shuffle UI answers" https://127.0.0.1:3443/ -k
 }

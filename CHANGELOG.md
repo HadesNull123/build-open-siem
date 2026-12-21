@@ -26,6 +26,8 @@ All notable changes to this project are documented here. The format follows
 - Log shipping choice: to the SIEM or local only; direct to Wazuh or through a chosen Vector forwarder.
 - Automatic wiring between tools and end-to-end verification with synthetic events.
 - Script export: per tool, combined set, predefined groups or all-in-one.
+- Version mode per export or node: `pinned` (tested versions, default) or `latest` (newest stable releases looked
+  up at install time, untested); the versions used are recorded in the deployment report.
 - Sizing presets lab, small, medium, large.
 - Final deployment report (Markdown + HTML with Mermaid diagram), secret-free.
 - English deployment plan (`docs/deployment-plan.md`) with architecture, standards mapping, phased rollout,

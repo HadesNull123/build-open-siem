@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Velociraptor client: cài sẵn ở trạng thái chờ trên mọi node để điều tra ngay khi có sự cố
-# (không phải cài vào máy đã bị chiếm). Cấu hình client lấy từ máy chủ chung khi cài.
+# Velociraptor client: pre-installed and idle on every node so investigation can start right away during an incident
+# (no install on an already compromised machine). The client configuration comes from the bootstrap server at install time.
 # shellcheck disable=SC2034
 STEPS=(wait_server binary package)
 s_wait_server() {
@@ -16,7 +16,7 @@ s_binary() {
   fi
 }
 s_package() {
-  if pkg_installed velociraptor-client; then echo "Đã cài"; return 0; fi
+  if pkg_installed velociraptor-client; then echo "Already installed"; return 0; fi
   (cd /tmp && velociraptor --config /etc/velociraptor/client.config.yaml debian client --output /tmp/velociraptor-client.deb)
   apt_install /tmp/velociraptor-client.deb
   svc_start velociraptor_client

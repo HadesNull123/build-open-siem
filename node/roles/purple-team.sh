@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Diễn tập đỏ xanh: MITRE Caldera (Apache 2.0, cổng 8890), ATT&CK Navigator (Apache 2.0, cổng 4200),
-# Atomic Red Team (MIT, thư viện kỹ thuật tấn công mẫu tại /opt/atomic-red-team).
-# Chỉ chạy kỹ thuật tấn công trên máy được phép diễn tập.
+# Red/blue exercises: MITRE Caldera (Apache 2.0, port 8890), ATT&CK Navigator (Apache 2.0, port 4200),
+# Atomic Red Team (MIT, library of sample attack techniques in /opt/atomic-red-team).
+# Only run attack techniques on machines approved for exercises.
 # shellcheck disable=SC2034
 STEPS=(docker packages caldera navigator atomic)
 s_docker() { install_docker; }
@@ -42,7 +42,7 @@ Restart=on-failure
 WantedBy=multi-user.target
 UNIT
   svc_start caldera
-  wait_port 8890 900 || die "Caldera chưa mở cổng 8890"
+  wait_port 8890 900 || die "Caldera did not open port 8890"
   publish_fact caldera_url "http://$(my_ip):8890/ (user red/blue, secrets/purple-team/*)"
 }
 s_navigator() {
@@ -53,13 +53,13 @@ s_navigator() {
 }
 s_atomic() {
   [[ -d /opt/atomic-red-team/.git ]] || git clone -q --depth 1 "$ATOMIC_REPO" /opt/atomic-red-team
-  publish_fact atomic_red_team "/opt/atomic-red-team trên $(my_ip) (dùng với Invoke-AtomicRedTeam hoặc plugin Caldera)"
+  publish_fact atomic_red_team "/opt/atomic-red-team on $(my_ip) (use with Invoke-AtomicRedTeam or the Caldera plugin)"
 }
 role_health() {
   hc_svc caldera
   hc_port 8890
-  hc_http "ATT&CK Navigator trả lời" http://127.0.0.1:4200/
-  hc "thư viện Atomic Red Team có sẵn" test -d /opt/atomic-red-team/atomics
-  integration "Caldera/Atomic -> Wazuh (đo độ phủ phát hiện)" purple-team wazuh-server manual \
-    "Chạy operation trong Caldera, đối chiếu cảnh báo Wazuh theo kỹ thuật ATT&CK trên Navigator"
+  hc_http "ATT&CK Navigator answers" http://127.0.0.1:4200/
+  hc "Atomic Red Team library present" test -d /opt/atomic-red-team/atomics
+  integration "Caldera/Atomic -> Wazuh (detection coverage)" purple-team wazuh-server manual \
+    "Run an operation in Caldera and compare the Wazuh alerts per ATT&CK technique in Navigator"
 }

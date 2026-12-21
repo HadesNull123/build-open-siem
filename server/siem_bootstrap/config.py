@@ -1,11 +1,11 @@
-"""Danh mục vai trò, các mẫu kế hoạch (preset) và đường dẫn dữ liệu."""
+"""Role catalogue, plan presets and data paths."""
 from __future__ import annotations
 
 import os
 from pathlib import Path
 
 DATA_DIR = Path(os.environ.get("SIEM_BOOTSTRAP_DATA", "/var/lib/siem-bootstrap"))
-# Thư mục chứa node/ (install.sh, lib, roles). Mặc định: ../node so với server/
+# Directory holding node/ (install.sh, lib, roles). Default: ../node relative to server/
 NODE_DIR = Path(
     os.environ.get(
         "SIEM_NODE_DIR",
@@ -14,26 +14,26 @@ NODE_DIR = Path(
 )
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 
-# Thứ tự trong danh sách = thứ tự cài khi một máy nhận nhiều vai trò.
-# ports: cổng mà vai trò mở trên máy (dùng để chặn đặt 2 vai trò trùng cổng)
-# check_ports: cổng mà máy chủ chung thử kết nối TCP khi xác minh
-# name: mẫu tên node trong cụm ({n} là số thứ tự trong vai trò)
+# List order = install order when a machine has several roles.
+# ports: ports the role opens on the machine (used to refuse two roles with the same port)
+# check_ports: ports the bootstrap server tries over TCP when verifying
+# name: node name pattern in the cluster ({n} is the ordinal within the role)
 ROLES: list[dict] = [
-    {"id": "common", "title": "Nền chung mọi máy: đồng bộ giờ chrony, công cụ cơ bản (tự thêm)", "name": "base-{n}",
+    {"id": "common", "title": "Base for every machine: chrony time sync, base tools (added automatically)", "name": "base-{n}",
      "ports": [], "check_ports": [], "auto": True},
-    {"id": "hardening", "title": "Hardening hệ điều hành theo CIS trước khi cài (chọn khi cài)", "name": "harden-{n}",
+    {"id": "hardening", "title": "CIS OS hardening before installing (chosen at install time)", "name": "harden-{n}",
      "ports": [], "check_ports": [], "auto": True},
-    {"id": "wazuh-indexer", "title": "Wazuh indexer (lưu và tìm kiếm log)", "name": "indexer-{n}",
+    {"id": "wazuh-indexer", "title": "Wazuh indexer (log storage and search)", "name": "indexer-{n}",
      "ports": [9200, 9300], "check_ports": [9200]},
-    {"id": "wazuh-server", "title": "Wazuh manager (giải mã, luật, nhận agent)", "name": "wazuh-{n}",
+    {"id": "wazuh-server", "title": "Wazuh manager (decoders, rules, agent enrollment)", "name": "wazuh-{n}",
      "ports": [514, 1514, 1515, 1516, 55000], "check_ports": [1514, 1515, 55000]},
-    {"id": "wazuh-dashboard", "title": "Wazuh dashboard (giao diện)", "name": "dashboard-{n}",
+    {"id": "wazuh-dashboard", "title": "Wazuh dashboard (web UI)", "name": "dashboard-{n}",
      "ports": [443], "check_ports": [443]},
-    {"id": "kafka", "title": "Kafka (hàng đợi log, KRaft, TLS hai chiều)", "name": "kafka-{n}",
+    {"id": "kafka", "title": "Kafka (log queue, KRaft, mutual TLS)", "name": "kafka-{n}",
      "ports": [9092, 9093], "check_ports": [9092]},
-    {"id": "log-pipeline", "title": "Vector (gom log syslog/Kafka, đẩy về Wazuh, archive S3)", "name": "vector-{n}",
+    {"id": "log-pipeline", "title": "Vector (collects syslog/Kafka logs, forwards to Wazuh, S3 archive)", "name": "vector-{n}",
      "ports": [6514, 8686], "check_ports": [6514]},
-    {"id": "openbao", "title": "OpenBao (quản lý secret, Raft)", "name": "bao-{n}",
+    {"id": "openbao", "title": "OpenBao (secrets management, Raft)", "name": "bao-{n}",
      "ports": [8200, 8201], "check_ports": [8200]},
     {"id": "keycloak", "title": "Keycloak (SSO, MFA)", "name": "keycloak-{n}",
      "ports": [8443, 9000], "check_ports": [8443]},
@@ -41,78 +41,78 @@ ROLES: list[dict] = [
      "ports": [80, 443], "check_ports": [443]},
     {"id": "shuffle", "title": "Shuffle (SOAR, docker)", "name": "shuffle-{n}",
      "ports": [3001, 3443, 5001], "check_ports": [3443]},
-    {"id": "dfir-iris", "title": "DFIR-IRIS (quản lý sự cố, docker)", "name": "iris-{n}",
+    {"id": "dfir-iris", "title": "DFIR-IRIS (incident case management, docker)", "name": "iris-{n}",
      "ports": [443], "check_ports": [443]},
-    {"id": "velociraptor", "title": "Velociraptor server (điều tra, săn mối đe doạ)", "name": "velo-{n}",
+    {"id": "velociraptor", "title": "Velociraptor server (forensics, threat hunting)", "name": "velo-{n}",
      "ports": [8000, 8001, 8889], "check_ports": [8000, 8889]},
-    {"id": "greenbone", "title": "Greenbone Community (quét lỗ hổng, docker)", "name": "gvm-{n}",
+    {"id": "greenbone", "title": "Greenbone Community (vulnerability scanning, docker)", "name": "gvm-{n}",
      "ports": [9392], "check_ports": []},
-    {"id": "warpgate", "title": "Warpgate (cổng truy cập đặc quyền, ghi phiên)", "name": "warpgate-{n}",
+    {"id": "warpgate", "title": "Warpgate (privileged access gateway, session recording)", "name": "warpgate-{n}",
      "ports": [8888, 2222, 33306, 55432], "check_ports": [8888]},
-    {"id": "sensor", "title": "Cảm biến mạng Suricata + Zeek (kèm Wazuh agent)", "name": "sensor-{n}",
+    {"id": "sensor", "title": "Suricata + Zeek network sensor (with Wazuh agent)", "name": "sensor-{n}",
      "ports": [], "check_ports": [], "needs_agent": True},
-    {"id": "opencanary", "title": "OpenCanary (bẫy, kèm Wazuh agent)", "name": "canary-{n}",
+    {"id": "opencanary", "title": "OpenCanary (honeypot, with Wazuh agent)", "name": "canary-{n}",
      "ports": [21, 23, 80, 3306], "check_ports": [21], "needs_agent": True},
-    {"id": "monitoring", "title": "Prometheus + Grafana (giám sát chính hệ thống SIEM)", "name": "mon-{n}",
+    {"id": "monitoring", "title": "Prometheus + Grafana (monitoring of the SIEM itself)", "name": "mon-{n}",
      "ports": [9090, 3000], "check_ports": [9090, 3000]},
-    {"id": "prowler", "title": "Prowler (kiểm tra cấu hình cloud và Kubernetes theo CIS, chạy hằng ngày)",
+    {"id": "prowler", "title": "Prowler (daily CIS checks of cloud and Kubernetes configuration)",
      "name": "prowler-{n}", "ports": [], "check_ports": []},
-    {"id": "k8s", "title": "Kubernetes: Falco, Kyverno, Trivy Operator, Velero, Wazuh agent DaemonSet (chạy trên máy có kubectl)",
+    {"id": "k8s", "title": "Kubernetes: Falco, Kyverno, Trivy Operator, Velero, Wazuh agent DaemonSet (runs on a machine with kubectl)",
      "name": "k8s-{n}", "ports": [], "check_ports": []},
-    # ---- Bổ sung theo rà soát chuẩn ----
-    {"id": "glpi", "title": "GLPI (quản lý tài sản CNTT)", "name": "glpi-{n}", "ports": [8090], "check_ports": [8090]},
-    {"id": "glpi-agent", "title": "GLPI Agent (gửi inventory máy này về GLPI)", "name": "glpi-agent-{n}",
+    # ---- Added by the standards review ----
+    {"id": "glpi", "title": "GLPI (IT asset management)", "name": "glpi-{n}", "ports": [8090], "check_ports": [8090]},
+    {"id": "glpi-agent", "title": "GLPI Agent (sends this machine's inventory to GLPI)", "name": "glpi-agent-{n}",
      "ports": [], "check_ports": []},
-    {"id": "netbox", "title": "NetBox (IPAM, sơ đồ mạng)", "name": "netbox-{n}", "ports": [8085], "check_ports": [8085]},
-    {"id": "ciso-assistant", "title": "CISO Assistant Community (GRC, tuân thủ ISO 27001/NIST)", "name": "grc-{n}",
+    {"id": "netbox", "title": "NetBox (IPAM, network source of truth)", "name": "netbox-{n}", "ports": [8085], "check_ports": [8085]},
+    {"id": "ciso-assistant", "title": "CISO Assistant Community (GRC, ISO 27001/NIST compliance)", "name": "grc-{n}",
      "ports": [8443], "check_ports": [8443]},
-    {"id": "dns-rpz", "title": "Unbound DNS + RPZ (chặn tên miền độc hại, log DNS)", "name": "dns-{n}",
+    {"id": "dns-rpz", "title": "Unbound DNS + RPZ (blocks malicious domains, DNS logs)", "name": "dns-{n}",
      "ports": [53], "check_ports": [53]},
-    {"id": "sysmon-linux", "title": "Sysmon for Linux (sự kiện tiến trình, mạng, file)", "name": "sysmon-{n}",
+    {"id": "sysmon-linux", "title": "Sysmon for Linux (process, network and file events)", "name": "sysmon-{n}",
      "ports": [], "check_ports": [], "needs_agent": True},
-    {"id": "malware-scan", "title": "ClamAV + YARA (quét mã độc theo lịch)", "name": "av-{n}",
+    {"id": "malware-scan", "title": "ClamAV + YARA (scheduled malware scans)", "name": "av-{n}",
      "ports": [], "check_ports": [], "needs_agent": True},
-    {"id": "mail-security", "title": "Rspamd + ClamAV + parsedmarc (bảo vệ email, DMARC)", "name": "mail-{n}",
+    {"id": "mail-security", "title": "Rspamd + ClamAV + parsedmarc (email protection, DMARC)", "name": "mail-{n}",
      "ports": [11332, 11333, 11334], "check_ports": [11332]},
-    {"id": "canarytokens", "title": "Canarytokens tự host (bẫy link, file, DNS)", "name": "canarytokens-{n}",
+    {"id": "canarytokens", "title": "Self-hosted Canarytokens (link, file and DNS decoys)", "name": "canarytokens-{n}",
      "ports": [80, 53], "check_ports": [80]},
-    {"id": "harbor", "title": "Harbor (kho image nội bộ, quét Trivy)", "name": "harbor-{n}",
+    {"id": "harbor", "title": "Harbor (internal image registry, Trivy scanning)", "name": "harbor-{n}",
      "ports": [8445, 8880], "check_ports": [8445]},
-    {"id": "dependency-track", "title": "OWASP Dependency-Track + Syft (SBOM, lỗ hổng thư viện)", "name": "dtrack-{n}",
+    {"id": "dependency-track", "title": "OWASP Dependency-Track + Syft (SBOM, library vulnerabilities)", "name": "dtrack-{n}",
      "ports": [8081, 8082], "check_ports": [8081]},
-    {"id": "appsec-tools", "title": "Semgrep CE, OWASP ZAP, Nuclei (kiểm thử bảo mật ứng dụng)", "name": "appsec-{n}",
+    {"id": "appsec-tools", "title": "Semgrep CE, OWASP ZAP, Nuclei (application security testing)", "name": "appsec-{n}",
      "ports": [], "check_ports": []},
-    {"id": "defectdojo", "title": "DefectDojo (quản lý lỗ hổng tập trung)", "name": "dojo-{n}",
+    {"id": "defectdojo", "title": "DefectDojo (central vulnerability management)", "name": "dojo-{n}",
      "ports": [8080, 8446], "check_ports": [8080]},
-    {"id": "vaultwarden", "title": "Vaultwarden (kho mật khẩu cho đội vận hành)", "name": "vault-{n}",
+    {"id": "vaultwarden", "title": "Vaultwarden (password vault for the operations team)", "name": "vault-{n}",
      "ports": [8447], "check_ports": [8447]},
-    {"id": "purple-team", "title": "MITRE Caldera + ATT&CK Navigator + Atomic Red Team (diễn tập)", "name": "purple-{n}",
+    {"id": "purple-team", "title": "MITRE Caldera + ATT&CK Navigator + Atomic Red Team (exercises)", "name": "purple-{n}",
      "ports": [8890, 4200], "check_ports": [8890, 4200]},
-    {"id": "gophish", "title": "GoPhish (diễn tập lừa đảo; dự án ít được duy trì)", "name": "gophish-{n}",
+    {"id": "gophish", "title": "GoPhish (phishing exercises; barely maintained project)", "name": "gophish-{n}",
      "ports": [3333, 8091], "check_ports": [8091]},
-    {"id": "oxidized", "title": "Oxidized (sao lưu cấu hình thiết bị mạng)", "name": "oxidized-{n}",
+    {"id": "oxidized", "title": "Oxidized (network device configuration backup)", "name": "oxidized-{n}",
      "ports": [8899], "check_ports": [8899]},
-    {"id": "wazuh-agent", "title": "Chỉ cài Wazuh agent (máy cần giám sát thêm)", "name": "agent-{n}",
+    {"id": "wazuh-agent", "title": "Wazuh agent only (extra machine to monitor)", "name": "agent-{n}",
      "ports": [], "check_ports": []},
-    {"id": "log-shipper", "title": "Gửi log máy này qua forwarder (rsyslog TLS tới Vector) thay vì đi thẳng", "name": "shipper-{n}",
+    {"id": "log-shipper", "title": "Ship this machine's logs through a forwarder (rsyslog TLS to Vector) instead of direct", "name": "shipper-{n}",
      "ports": [], "check_ports": [], "auto": True},
-    {"id": "velociraptor-client", "title": "Velociraptor client (tự thêm khi cụm có Velociraptor)", "name": "velo-client-{n}",
+    {"id": "velociraptor-client", "title": "Velociraptor client (added automatically when the cluster has Velociraptor)", "name": "velo-client-{n}",
      "ports": [], "check_ports": [], "auto": True},
-    {"id": "hardening-post", "title": "Hardening sau cài: siết quyền file, đo lại điểm Lynis", "name": "harden-post-{n}",
+    {"id": "hardening-post", "title": "Post-install hardening: tighten file permissions, re-run Lynis", "name": "harden-post-{n}",
      "ports": [], "check_ports": [], "auto": True},
-    {"id": "selftest", "title": "Vai trò thử nghiệm (chỉ dùng khi test_mode)", "name": "selftest-{n}",
+    {"id": "selftest", "title": "Test role (only in test_mode)", "name": "selftest-{n}",
      "ports": [], "check_ports": [], "test_only": True},
 ]
 ROLE_IDS = [r["id"] for r in ROLES]
-# Vai trò luôn chạy bằng Docker Compose; node có các vai trò này dùng hồ sơ hardening "docker"
+# Roles that always run with Docker Compose; nodes with these roles use the "docker" hardening profile
 DOCKER_ROLES = ["keycloak", "misp", "shuffle", "dfir-iris", "greenbone"]
-# Vai trò có cả hai cách cài (native mặc định, docker khi chọn --deploy-mode docker)
+# Roles with both install methods (native by default, docker with --deploy-mode docker)
 DUAL_MODE_ROLES = ["kafka"]
 ROLE_BY_ID = {r["id"]: r for r in ROLES}
 WAZUH_ROLES = ["wazuh-indexer", "wazuh-server", "wazuh-dashboard"]
 
-# Số máy cho mỗi vai trò theo tài liệu kế hoạch (quy mô nhỏ/vừa).
-# Nhiều vai trò có thể đặt chung một máy, miễn không trùng cổng.
+# Machines per role following the deployment plan (small/medium scale).
+# Several roles can share a machine as long as their ports do not clash.
 PRESETS: dict[str, dict[str, int]] = {
     "lab": {"wazuh-indexer": 1, "wazuh-server": 1, "wazuh-dashboard": 1},
     "small": {
@@ -128,7 +128,7 @@ PRESETS: dict[str, dict[str, int]] = {
         "velociraptor": 1, "greenbone": 1, "warpgate": 1, "sensor": 2,
         "opencanary": 5, "monitoring": 1, "k8s": 1, "prowler": 1,
     },
-    # Quy mô lớn: khoảng 2.000 VM, 300 GB/ngày trở lên. Ước tính của bộ cài, cần đo lại theo log thật.
+    # Large: about 2,000 VMs, 300 GB/day or more. An installer estimate; measure against real logs.
     "large": {
         "wazuh-indexer": 9, "wazuh-server": 4, "wazuh-dashboard": 2,
         "kafka": 5, "log-pipeline": 4,
@@ -139,29 +139,29 @@ PRESETS: dict[str, dict[str, int]] = {
 }
 
 DEFAULT_OPTIONS = {
-    # Cài Wazuh agent lên mọi máy (trừ máy Wazuh manager) để giám sát chính hệ thống SIEM
+    # Install the Wazuh agent on every machine (except the Wazuh manager) to monitor the SIEM itself
     "agent_on_all_nodes": True,
-    # Máy chủ chung thử kết nối TCP tới các cổng chính của từng node khi xác minh
+    # The bootstrap server tries TCP connections to each node's main ports when verifying
     "bootstrap_port_checks": True,
-    # Dải IP được phép gửi syslog vào Wazuh manager (cổng 514/tcp)
+    # IP range allowed to send syslog to the Wazuh manager (port 514/tcp)
     "trusted_cidr": "10.0.0.0/8",
-    # NTP nội bộ; để trống thì dùng mặc định của chrony
+    # Internal NTP servers; empty means the chrony defaults
     "ntp_servers": [],
-    # Bỏ qua kiểm tra phần cứng tối thiểu của bộ cài Wazuh (chỉ nên dùng cho lab)
+    # Skip the Wazuh installer minimum hardware checks (labs only)
     "wazuh_ignore_checks": False,
-    # Cài plugin OpenSearch Anomaly Detection vào Wazuh indexer (thử nghiệm)
+    # Install the OpenSearch Anomaly Detection plugin in the Wazuh indexer (experimental)
     "opensearch_anomaly_detection": False,
-    # Cho phép đăng ký vai trò không có trong kế hoạch
+    # Allow registering roles that are not in the plan
     "allow_unplanned": False,
-    # Hardening mặc định khi node không chọn: None = hỏi người cài; True/False = áp dụng/không cho mọi node
+    # Default hardening when the node does not choose: None = ask the operator; True/False = apply/skip on every node
     "hardening_default": None,
-    # Mức CIS mặc định: 1 (Level 1) hoặc 2 (Level 2, chặt hơn)
+    # Default CIS level: 1 (Level 1) or 2 (Level 2, stricter)
     "hardening_level": 1,
-    # Bật vai trò selftest (dùng cho kiểm thử, không cài gì thật)
+    # Enable the selftest role (for testing, installs nothing real)
     "test_mode": False,
 }
 
-# Secret cụ thể được chia cho vai trò khác để nối tích hợp (ngoài vai trò sở hữu)
+# Specific secrets shared with other roles to wire integrations (besides the owning role)
 SECRET_SHARED: dict[str, list[str]] = {
     "dfir-iris/api_key": ["wazuh-server"],
     "misp/api_key": ["wazuh-server", "sensor"],
@@ -174,7 +174,7 @@ SECRET_GROUPS = {
     "wazuh": WAZUH_ROLES,
 }
 
-# Nhóm "hệ thống" để xuất script gộp sẵn (all-in-one cho một hệ thống nhỏ)
+# Tool groups for predefined combined scripts (all-in-one for one subsystem)
 EXPORT_GROUPS: dict[str, list[str]] = {
     "wazuh-all-in-one": ["wazuh-indexer", "wazuh-server", "wazuh-dashboard"],
     "soar-ir": ["shuffle", "velociraptor"],
@@ -191,7 +191,7 @@ EXPORT_GROUPS: dict[str, list[str]] = {
     "purple-team": ["purple-team"],
 }
 
-# Giai đoạn triển khai theo tài liệu kế hoạch (dùng để nhóm trong giao diện và README)
+# Rollout phases from the deployment plan (used for grouping in the UI and README)
 PHASES: dict[str, int] = {
     "common": 0, "hardening": 0, "glpi": 0, "glpi-agent": 0, "netbox": 0, "ciso-assistant": 0, "keycloak": 0,
     "wazuh-indexer": 1, "wazuh-server": 1, "wazuh-dashboard": 1, "wazuh-agent": 1, "kafka": 1, "log-pipeline": 1,

@@ -1,34 +1,36 @@
 #!/usr/bin/env bash
-# Script cài đặt node SIEM. Máy chủ chung (bootstrap) phát file này qua /install.sh
-# hoặc xuất ra file riêng cho từng hệ thống từ trang web.
+# SIEM node installer. The bootstrap server serves this file at /install.sh
+# or exports it as a per-tool script from the web UI.
 #
-# Cách dùng:
-#   sudo bash install.sh                       hỏi mật khẩu cài đặt rồi cho chọn vai trò
-#   sudo bash install.sh --role kafka --yes    không hỏi (mật khẩu lấy từ SIEM_INSTALL_TOKEN hoặc
+# Usage:
+#   sudo bash install.sh                       asks for the install password, then lets you pick roles
+#   sudo bash install.sh --role kafka --yes    no questions (password from SIEM_INSTALL_TOKEN or
 #                                              SIEM_INSTALL_TOKEN_FILE)
-# Tuỳ chọn:
-#   --role a,b       vai trò cài trên máy này (xem danh sách bằng --list)
-#   --list           in các vai trò và số máy còn thiếu theo kế hoạch
-#   --ip IP          IP mà các node khác dùng để gọi máy này (mặc định tự dò)
-#   --hostname NAME  tên máy (mặc định hostname -s)
-#   --yes            không hỏi xác nhận
-#   --force          chạy lại cả những bước đã xong
-#   --no-wait        cài xong vai trò thì thoát, không chờ cả cụm đạt
-#   --verbose        hiện toàn bộ đầu ra của từng bước
-#   --skip-os-check  cho chạy trên hệ điều hành chưa thử
-#   --harden / --no-harden   hardening hệ điều hành theo CIS trước khi cài (mặc định: hỏi)
-#   --cis-level 1|2  mức CIS (mặc định 1)
-#   --ssh-key-only   tắt đăng nhập SSH bằng mật khẩu (chỉ khi máy đã có SSH key, tránh tự khoá)
-#   --deploy-mode auto|native|docker   cài bằng gói hệ thống hay Docker (auto: theo vai trò)
-#   --ship-logs yes|no   đẩy log của máy này về SIEM (mặc định yes; no = chỉ giữ log tại máy)
-#   --forwarder NAME|direct   đi qua forwarder nào (vd vector-1); direct = thẳng về Wazuh (mặc định)
+# Options:
+#   --role a,b       roles to install on this machine (see the list with --list)
+#   --list           print the roles and how many machines the plan still needs
+#   --ip IP          IP the other nodes use to reach this machine (auto-detected by default)
+#   --hostname NAME  machine name (default: hostname -s)
+#   --yes            do not ask for confirmation
+#   --force          re-run steps that are already done
+#   --no-wait        exit once the roles are installed, without waiting for the whole cluster
+#   --verbose        show the full output of every step
+#   --skip-os-check  allow an untested operating system
+#   --harden / --no-harden   CIS hardening of the OS before installing (default: ask)
+#   --cis-level 1|2  CIS level (default 1)
+#   --ssh-key-only   disable SSH password login (only if the machine already has an SSH key, to avoid lock-out)
+#   --deploy-mode auto|native|docker   install with OS packages or Docker (auto: per role)
+#   --ship-logs yes|no   send this machine's logs to the SIEM (default yes; no = keep logs local only)
+#   --forwarder NAME|direct   forwarder to go through (e.g. vector-1); direct = straight to Wazuh (default)
+#   --versions pinned|latest  pinned = tested versions from versions.env (default);
+#                    latest = newest stable release of each component at install time (UNTESTED)
 set -Eeuo pipefail
 umask 022
 
 BOOT_URL="__BOOT_URL__"
 BOOT_PIN="__BOOT_PIN__"
 CA_SHA256="__CA_SHA256__"
-# Khi xuất script theo hệ thống, máy chủ chung điền danh sách vai trò được phép và chế độ
+# When a per-tool script is exported, the bootstrap server fills in the allowed roles and the options
 EXPORT_ROLES="__EXPORT_ROLES__"
 EXPORT_MODE="__EXPORT_MODE__"
 EXPORT_HARDEN="__EXPORT_HARDEN__"
@@ -36,6 +38,8 @@ EXPORT_CIS_LEVEL="__EXPORT_CIS_LEVEL__"
 EXPORT_DEPLOY_MODE="__EXPORT_DEPLOY_MODE__"
 EXPORT_SHIP_LOGS="__EXPORT_SHIP_LOGS__"
 EXPORT_FORWARDER="__EXPORT_FORWARDER__"
+EXPORT_VERSIONS="__EXPORT_VERSIONS__"
+[[ "$EXPORT_VERSIONS" == "__EXPORT_""VERSIONS__" ]] && EXPORT_VERSIONS=pinned
 [[ "$EXPORT_SHIP_LOGS" == "__EXPORT_""SHIP_LOGS__" ]] && EXPORT_SHIP_LOGS=ask
 [[ "$EXPORT_FORWARDER" == "__EXPORT_""FORWARDER__" ]] && EXPORT_FORWARDER=ask
 [[ "$EXPORT_HARDEN" == "__EXPORT_""HARDEN__" ]] && EXPORT_HARDEN=ask
@@ -45,7 +49,7 @@ EXPORT_FORWARDER="__EXPORT_FORWARDER__"
 ROLES_ARG="" YES=0 LIST=0 NO_WAIT=0 SKIP_OS=0 MY_IP="" MY_HOST=""
 SIEM_FORCE=0 SIEM_VERBOSE=0
 HARDEN="$EXPORT_HARDEN" CIS_LEVEL="$EXPORT_CIS_LEVEL" SSH_KEY_ONLY=0 DEPLOY_MODE="$EXPORT_DEPLOY_MODE"
-SHIP_LOGS="$EXPORT_SHIP_LOGS" FORWARDER="$EXPORT_FORWARDER"
+SHIP_LOGS="$EXPORT_SHIP_LOGS" FORWARDER="$EXPORT_FORWARDER" VERSIONS="$EXPORT_VERSIONS"
 while (($#)); do
   case "$1" in
     --role|--roles) ROLES_ARG="$2"; shift ;;
@@ -64,8 +68,9 @@ while (($#)); do
     --deploy-mode) DEPLOY_MODE="$2"; shift ;;
     --ship-logs) SHIP_LOGS="$2"; shift ;;
     --forwarder) FORWARDER="$2"; shift ;;
-    -h|--help) sed -n '2,29p' "$0" 2>/dev/null || true; exit 0 ;;
-    *) echo "Tuỳ chọn không rõ: $1" >&2; exit 2 ;;
+    --versions) VERSIONS="$2"; shift ;;
+    -h|--help) sed -n '2,31p' "$0" 2>/dev/null || true; exit 0 ;;
+    *) echo "Unknown option: $1" >&2; exit 2 ;;
   esac
   shift
 done
@@ -79,39 +84,40 @@ SIEM_CA="$SIEM_ETC/bootstrap-ca.crt"
 msg() { printf '%s\n' "$*" >&2; }
 fail() { printf '\e[31m✘ %s\e[0m\n' "$*" >&2; exit 1; }
 
-# ---------------------------------------------------------------- kiểm tra máy
+# ---------------------------------------------------------------- machine checks
 if [[ "$(id -u)" != 0 ]]; then
-  fail "Script phải chạy bằng root: sudo bash $0 (cần quyền root để cài gói, tạo user dịch vụ, hardening)"
+  fail "Run this script as root: sudo bash $0 (root is needed to install packages, create service users and harden)"
 fi
-[[ "$CIS_LEVEL" =~ ^[12]$ ]] || fail "--cis-level chỉ nhận 1 hoặc 2"
-[[ "$DEPLOY_MODE" =~ ^(auto|native|docker)$ ]] || fail "--deploy-mode chỉ nhận auto, native, docker"
+[[ "$CIS_LEVEL" =~ ^[12]$ ]] || fail "--cis-level accepts 1 or 2"
+[[ "$DEPLOY_MODE" =~ ^(auto|native|docker)$ ]] || fail "--deploy-mode accepts auto, native or docker"
+[[ "$VERSIONS" =~ ^(pinned|latest)$ ]] || fail "--versions accepts pinned or latest"
 if [[ -r /etc/os-release ]]; then
   # shellcheck source=/dev/null
   . /etc/os-release
 fi
 OS_DESC="${PRETTY_NAME:-unknown}"
 if [[ "${ID:-}" != ubuntu || ! "${VERSION_ID:-}" =~ ^(22\.04|24\.04)$ ]] && ((SKIP_OS == 0)); then
-  fail "Bộ cài mới được viết cho Ubuntu 22.04/24.04 (máy này: $OS_DESC). Dùng --skip-os-check nếu muốn thử."
+  fail "The installer is written for Ubuntu 22.04/24.04 (this machine: $OS_DESC). Use --skip-os-check to try anyway."
 fi
 need=()
 for c in curl python3 tar sha256sum ss; do command -v "$c" >/dev/null 2>&1 || need+=("$c"); done
 if ((${#need[@]})); then
-  msg "Cài công cụ còn thiếu: ${need[*]}"
+  msg "Installing missing tools: ${need[*]}"
   apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq curl python3 tar coreutils iproute2 >/dev/null
 fi
 
 mkdir -p "$SIEM_ETC" "$SIEM_HOME"
 chmod 700 "$SIEM_ETC"
 
-# ------------------------------------------- tin cậy máy chủ chung (ghim khoá)
+# ------------------------------------------- trust the bootstrap server (pinned key)
 if [[ ! -s "$SIEM_CA" ]] || ! echo "$CA_SHA256  $SIEM_CA" | sha256sum -c --quiet - 2>/dev/null; then
   curl -fsS -k --pinnedpubkey "sha256//$BOOT_PIN" "$BOOT_URL/ca.crt" -o "$SIEM_CA.tmp" \
-    || fail "Không kết nối được máy chủ chung $BOOT_URL hoặc khoá TLS không khớp (có thể bị giả mạo)"
-  echo "$CA_SHA256  $SIEM_CA.tmp" | sha256sum -c --quiet - || fail "CA tải về không khớp mã kiểm tra"
+    || fail "Cannot reach the bootstrap server $BOOT_URL or its TLS key does not match (possible impersonation)"
+  echo "$CA_SHA256  $SIEM_CA.tmp" | sha256sum -c --quiet - || fail "The downloaded CA does not match its checksum"
   mv "$SIEM_CA.tmp" "$SIEM_CA"
 fi
 
-# ------------------------------------------------------------- nạp thư viện
+# ------------------------------------------------------------- load the library
 extract_bundle() {
   local dest="$SIEM_HOME/bundle"
   rm -rf "$dest.new"; mkdir -p "$dest.new"
@@ -120,16 +126,16 @@ extract_bundle() {
   else
     local hdr; hdr="$(mktemp)"
     curl -fsS --cacert "$SIEM_CA" -D "$hdr" -H "Authorization: Bearer $NODE_TOKEN" -H "X-Node-Id: $NODE_ID" \
-      "$BOOT_URL/api/v1/bundle.tar.gz" -o "$SIEM_HOME/bundle.tgz" || fail "Không tải được bộ script"
+      "$BOOT_URL/api/v1/bundle.tar.gz" -o "$SIEM_HOME/bundle.tgz" || fail "Could not download the script bundle"
     local want; want="$(tr -d '\r' <"$hdr" | awk -F': ' 'tolower($1)=="x-bundle-sha256"{print $2}')"
     rm -f "$hdr"
-    echo "$want  $SIEM_HOME/bundle.tgz" | sha256sum -c --quiet - || fail "Bộ script tải về bị hỏng"
+    echo "$want  $SIEM_HOME/bundle.tgz" | sha256sum -c --quiet - || fail "The downloaded script bundle is corrupted"
     tar xzf "$SIEM_HOME/bundle.tgz" -C "$dest.new"
   fi
   rm -rf "$dest"; mv "$dest.new" "$dest"
 }
 
-http_json() { # http_json METHOD PATH [JSON] (dùng mật khẩu cài đặt)
+http_json() { # http_json METHOD PATH [JSON] (uses the install password)
   local out code
   out="$(mktemp)"
   code="$(curl -sS -o "$out" -w '%{http_code}' --cacert "$SIEM_CA" -X "$1" \
@@ -142,7 +148,7 @@ detail() { python3 -c 'import json,sys
 try: print(json.load(sys.stdin).get("detail",""))
 except Exception: pass'; }
 
-# ----------------------------------------------- đăng ký hoặc dùng lại token
+# ----------------------------------------------- register or reuse the token
 NODE_ID="" NODE_TOKEN=""
 if [[ -f "$SIEM_ETC/node.env" ]]; then
   # shellcheck source=/dev/null
@@ -160,29 +166,29 @@ if [[ -z "$NODE_TOKEN" || -n "$ROLES_ARG" || "$LIST" == 1 ]]; then
     INSTALL_TOKEN="$(tr -d ' \n\r' <"$SIEM_INSTALL_TOKEN_FILE")"
   fi
   if [[ -z "$INSTALL_TOKEN" ]]; then
-    [[ -r /dev/tty ]] || fail "Cần mật khẩu cài đặt: đặt SIEM_INSTALL_TOKEN_FILE hoặc chạy ở terminal"
-    read -r -s -p "Mật khẩu cài đặt (lấy từ người quản trị máy chủ chung): " INSTALL_TOKEN </dev/tty
+    [[ -r /dev/tty ]] || fail "The install password is required: set SIEM_INSTALL_TOKEN_FILE or run in a terminal"
+    read -r -s -p "Install password (from the bootstrap server administrator): " INSTALL_TOKEN </dev/tty
     echo >&2
   fi
-  PLAN="$(http_json GET /api/v1/plan)" || fail "Mật khẩu cài đặt sai hoặc máy chủ chung từ chối: $(detail <<<"$PLAN")"
+  PLAN="$(http_json GET /api/v1/plan)" || fail "Wrong install password or refused by the bootstrap server: $(detail <<<"$PLAN")"
 
   allowed="$EXPORT_ROLES"
   [[ "$allowed" == "__EXPORT_""ROLES__" ]] && allowed=""
-  # Danh sách vai trò hiển thị: [số] id | đã đăng ký/kế hoạch | mô tả
+  # Role list shown as: [number] id | registered/planned | description
   mapfile -t MENU < <(python3 -c 'import json,sys
 d=json.loads(sys.argv[1]); allow=[x for x in sys.argv[2].split(",") if x]
 for r in d["roles"]:
     if allow and r["id"] not in allow: continue
     if r["id"]=="wazuh-agent" or r["planned"]>0 or d["options"].get("allow_unplanned") or allow:
         print(r["id"], r["registered"], r["planned"], r["title"], sep="\t")' "$PLAN" "$allowed")
-  ((${#MENU[@]})) || fail "Không có vai trò nào khả dụng trong kế hoạch"
+  ((${#MENU[@]})) || fail "No role available in the plan"
   print_menu() {
-    msg ""; msg "Cụm: $(python3 -c 'import json,sys;print(json.loads(sys.argv[1])["cluster_name"])' "$PLAN")   máy này: $MY_HOST ($MY_IP, $OS_DESC)"
-    msg "Các vai trò (đã đăng ký/kế hoạch):"
+    msg ""; msg "Cluster: $(python3 -c 'import json,sys;print(json.loads(sys.argv[1])["cluster_name"])' "$PLAN")   this machine: $MY_HOST ($MY_IP, $OS_DESC)"
+    msg "Roles (registered/planned):"
     local i=0 line id reg plan title mark
     for line in "${MENU[@]}"; do
       i=$((i + 1)); IFS=$'\t' read -r id reg plan title <<<"$line"
-      mark=""; if ((plan > 0 && reg >= plan)); then mark=" (đủ)"; fi
+      mark=""; if ((plan > 0 && reg >= plan)); then mark=" (full)"; fi
       printf '  %2d) %-16s %s/%s%s  %s\n' "$i" "$id" "$reg" "${plan/#0/-}" "$mark" "$title" >&2
     done
     msg ""
@@ -190,14 +196,14 @@ for r in d["roles"]:
   if ((LIST)); then print_menu; exit 0; fi
 
   if [[ -z "$ROLES_ARG" && -n "$allowed" && "$EXPORT_MODE" != all ]]; then
-    ROLES_ARG="$allowed"   # script xuất cho đúng hệ thống này
+    ROLES_ARG="$allowed"   # script exported for exactly these tools
   fi
   if [[ -z "$ROLES_ARG" && -n "$NODE_TOKEN" ]]; then
-    ROLES_ARG=""  # đã đăng ký từ trước, chạy lại với vai trò cũ
+    ROLES_ARG=""  # already registered earlier: re-run with the same roles
   elif [[ -z "$ROLES_ARG" ]]; then
     print_menu
-    [[ -r /dev/tty ]] || fail "Chưa chọn vai trò: dùng --role"
-    read -r -p "Chọn vai trò cho máy này (số hoặc tên, cách nhau dấu phẩy): " pick </dev/tty
+    [[ -r /dev/tty ]] || fail "No role selected: use --role"
+    read -r -p "Roles for this machine (numbers or names, comma separated): " pick </dev/tty
     sel=()
     IFS=', ' read -r -a parts <<<"$pick"
     for p in "${parts[@]}"; do
@@ -213,47 +219,47 @@ for r in d["roles"]:
   if [[ -n "$ROLES_ARG" ]]; then
     if [[ "$HARDEN" == ask ]]; then
       if ((YES)) || [[ ! -r /dev/tty ]]; then
-        HARDEN=no; msg "Không hỏi được: bỏ qua hardening (dùng --harden để bật)"
+        HARDEN=no; msg "Cannot ask: skipping hardening (use --harden to enable it)"
       else
         msg ""
-        msg "Hardening theo CIS Ubuntu Level $CIS_LEVEL trước khi cài: SSH, auditd, sysctl, tường lửa UFW (chỉ mở cổng"
-        msg "vai trò cần), fail2ban, tự cập nhật bản vá, gỡ dịch vụ thừa. Có sao lưu và lệnh hoàn tác siem-hardening-undo."
-        read -r -p "Áp dụng hardening cho máy này? (y/N) " a </dev/tty
+        msg "CIS Ubuntu Level $CIS_LEVEL hardening before installing: SSH, auditd, sysctl, UFW firewall (only the ports"
+        msg "the roles need), fail2ban, automatic security updates, removal of unused services. Backed up, undo with siem-hardening-undo."
+        read -r -p "Apply hardening to this machine? (y/N) " a </dev/tty
         [[ "$a" =~ ^[yY] ]] && HARDEN=yes || HARDEN=no
       fi
     fi
-    # Log của máy này: có đẩy về SIEM không, đi qua forwarder nào
+    # Logs of this machine: send them to the SIEM or not, and through which forwarder
     mapfile -t FWDS < <(python3 -c 'import json,sys;print("\n".join(json.loads(sys.argv[1]).get("forwarders",[])))' "$PLAN" | grep .)
     if [[ "$SHIP_LOGS" == ask ]]; then
       if ((YES)) || [[ ! -r /dev/tty ]]; then SHIP_LOGS=yes; else
-        read -r -p "Đẩy log của máy này về SIEM? (Y/n) " a </dev/tty
+        read -r -p "Send this machine's logs to the SIEM? (Y/n) " a </dev/tty
         [[ "$a" =~ ^[nN] ]] && SHIP_LOGS=no || SHIP_LOGS=yes
       fi
     fi
     if [[ "$SHIP_LOGS" == yes && "$FORWARDER" == ask ]]; then
       FORWARDER=direct
       if ((${#FWDS[@]})) && ((YES == 0)) && [[ -r /dev/tty ]]; then
-        msg "Chọn đường đi của log: 0) thẳng về Wazuh"
-        for i in "${!FWDS[@]}"; do msg "  $((i + 1))) qua forwarder ${FWDS[$i]}"; done
-        read -r -p "Chọn [0]: " a </dev/tty
+        msg "Choose the log path: 0) straight to Wazuh"
+        for i in "${!FWDS[@]}"; do msg "  $((i + 1))) through forwarder ${FWDS[$i]}"; done
+        read -r -p "Choice [0]: " a </dev/tty
         if [[ "$a" =~ ^[0-9]+$ ]] && ((a >= 1 && a <= ${#FWDS[@]})); then FORWARDER="${FWDS[$((a - 1))]}"; fi
       fi
     fi
-    [[ "$SHIP_LOGS" =~ ^(yes|no)$ ]] || fail "--ship-logs chỉ nhận yes hoặc no"
+    [[ "$SHIP_LOGS" =~ ^(yes|no)$ ]] || fail "--ship-logs accepts yes or no"
     [[ "$SHIP_LOGS" == no ]] && FORWARDER=direct
     ((YES)) || {
-      read -r -p "Cài [$ROLES_ARG] lên $MY_HOST ($MY_IP)? (y/N) " a </dev/tty
-      [[ "$a" =~ ^[yY] ]] || fail "Đã huỷ"
+      read -r -p "Install [$ROLES_ARG] on $MY_HOST ($MY_IP)? (y/N) " a </dev/tty
+      [[ "$a" =~ ^[yY] ]] || fail "Cancelled"
     }
     body="$(python3 -c 'import json,sys,socket
 print(json.dumps({"hostname":sys.argv[1],"ip":sys.argv[2],"os":sys.argv[3],
   "fqdn":socket.getfqdn(),"roles":[r for r in sys.argv[4].split(",") if r],
-  "deploy_mode":sys.argv[5],
+  "deploy_mode":sys.argv[5], "versions":sys.argv[11],
   "log_shipping":{"enabled":sys.argv[9]=="yes","via":sys.argv[10]},
   "hardening":{"enabled":sys.argv[6]=="yes","level":int(sys.argv[7]),"ssh_key_only":sys.argv[8]=="1"}}))' \
       "$MY_HOST" "$MY_IP" "$OS_DESC" "$ROLES_ARG" "$DEPLOY_MODE" "$HARDEN" "$CIS_LEVEL" "$SSH_KEY_ONLY" \
-      "$SHIP_LOGS" "$FORWARDER")"
-    REG="$(http_json POST /api/v1/register "$body")" || fail "Máy chủ chung từ chối: $(detail <<<"$REG")"
+      "$SHIP_LOGS" "$FORWARDER" "$VERSIONS")"
+    REG="$(http_json POST /api/v1/register "$body")" || fail "Refused by the bootstrap server: $(detail <<<"$REG")"
     (umask 077; python3 -c 'import json,sys
 d=json.loads(sys.argv[1]); d["my_ip"]=sys.argv[2]; d["my_host"]=sys.argv[3]
 print(json.dumps(d, indent=2))' "$REG" "$MY_IP" "$MY_HOST" >"$SIEM_ETC/node.json")
@@ -263,7 +269,7 @@ print(json.dumps(d, indent=2))' "$REG" "$MY_IP" "$MY_HOST" >"$SIEM_ETC/node.json
   fi
   unset INSTALL_TOKEN
 fi
-[[ -n "$NODE_TOKEN" ]] || fail "Máy này chưa đăng ký"
+[[ -n "$NODE_TOKEN" ]] || fail "This machine is not registered"
 
 extract_bundle
 # shellcheck source=lib/common.sh
@@ -275,17 +281,29 @@ source "$SIEM_HOME/bundle/versions.env"
 mkdir -p "$SIEM_STATE" "$SIEM_LOG_DIR"
 export BOOT_URL NODE_ID NODE_TOKEN SIEM_CA
 
-mapfile -t MY_ROLES < <(json_get "$SIEM_ETC/node.json" "chr(10).join(d['order'])")
-say "Máy $MY_HOST ($MY_IP) cài các vai trò theo thứ tự: ${MY_ROLES[*]}"
-report info "Bắt đầu cài trên $MY_HOST ($OS_DESC): ${MY_ROLES[*]}"
+# Version mode. The one recorded at registration wins, so a re-run keeps the same mode.
+VERSIONS="$(json_get "$SIEM_ETC/node.json" "d.get('versions') or '$VERSIONS'")"
+if [[ "$VERSIONS" == latest ]]; then
+  # shellcheck source=lib/versions-latest.sh
+  source "$SIEM_HOME/bundle/lib/versions-latest.sh"
+  resolve_latest_versions
+  report warn "Version mode latest (untested): ${_LATEST_SUMMARY}"
+  publish_fact versions "latest stable (untested): ${_LATEST_SUMMARY}"
+else
+  publish_fact versions "pinned (tested): Kafka $KAFKA_VERSION, Wazuh $WAZUH_MAJOR, OpenBao $OPENBAO_VERSION, Keycloak ${KEYCLOAK_IMAGE##*:}, Velociraptor $VELOCIRAPTOR_VERSION"
+fi
 
-# Vai trò "common" (đồng bộ giờ, công cụ cơ bản) luôn chạy đầu tiên
+mapfile -t MY_ROLES < <(json_get "$SIEM_ETC/node.json" "chr(10).join(d['order'])")
+say "Machine $MY_HOST ($MY_IP) installs these roles in order: ${MY_ROLES[*]}"
+report info "Starting install on $MY_HOST ($OS_DESC): ${MY_ROLES[*]}"
+
+# The "common" role (time sync, base tools) always runs first
 for r in "${MY_ROLES[@]}"; do
   run_role "$r" || exit 1
 done
 
 if ((NO_WAIT)); then
-  ok "Đã cài xong các vai trò trên máy này. Chạy lại script (không cần --no-wait) để chờ cả cụm và kết thúc."
+  ok "Roles installed on this machine. Run the script again (without --no-wait) to wait for the cluster and finish."
   exit 0
 fi
 wait_cluster_complete || exit 1

@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
-# GoPhish (MIT): diễn tập lừa đảo qua email. Lưu ý: bản phát hành cuối 0.12.1 (2022), dự án ít được duy trì;
-# chỉ chạy trong mạng nội bộ. Trang quản trị 127.0.0.1:3333 (SSH tunnel), trang lừa đảo cổng 8091.
+# GoPhish (MIT): email phishing exercises. Note: last release 0.12.1 (2022), the project is barely maintained;
+# run it on the internal network only. Admin page 127.0.0.1:3333 (SSH tunnel), phishing page on port 8091.
 # shellcheck disable=SC2034
 STEPS=(download config service)
 D=/opt/gophish
 s_download() {
   [[ -x "$D/gophish" ]] && return 0
   apt_install unzip
-  url_exists "$GOPHISH_URL" || die "Không thấy $GOPHISH_URL"
+  url_exists "$GOPHISH_URL" || die "$GOPHISH_URL not found"
   download "$GOPHISH_URL" /tmp/gophish.zip
   mkdir -p "$D"; unzip -oq /tmp/gophish.zip -d "$D"; rm -f /tmp/gophish.zip; chmod 755 "$D/gophish"
 }
@@ -37,6 +37,6 @@ WantedBy=multi-user.target
 UNIT
   svc_start gophish
   wait_port 3333 120
-  publish_fact gophish "admin https://127.0.0.1:3333 trên $(my_ip) qua SSH tunnel; mật khẩu admin tạm in trong journalctl -u gophish"
+  publish_fact gophish "admin https://127.0.0.1:3333 on $(my_ip) through an SSH tunnel; the temporary admin password is printed in journalctl -u gophish"
 }
 role_health() { hc_svc gophish; hc_port 3333; hc_port 8091; }

@@ -1,7 +1,7 @@
 # Contributing to Build Open SIEM
 
 Thank you for helping. The most valuable contributions right now are **lab results on real VMs** for roles that
-could not be tested in CI, fixes for upstream changes (versions, URLs, config keys), English localisation, and new
+could not be tested in CI, fixes for upstream changes (versions, URLs, config keys), and new
 integrations with an end-to-end check.
 
 ## Ground rules

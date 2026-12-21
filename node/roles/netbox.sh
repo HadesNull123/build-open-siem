@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# NetBox (Apache 2.0): nguồn sự thật về mạng, IP, thiết bị (bản docker chính thức netbox-docker). Cổng 8085.
+# NetBox (Apache 2.0): source of truth for networks, IPs and devices (official netbox-docker). Port 8085.
 # shellcheck disable=SC2034
 STEPS=(docker fetch env start)
 D=/opt/siem/netbox-docker
@@ -7,7 +7,7 @@ s_docker() { install_docker; }
 s_fetch() {
   local tag="$NETBOX_DOCKER_TAG"
   [[ "$tag" == auto ]] && tag="$(git_latest_tag "$NETBOX_DOCKER_REPO" "$NETBOX_DOCKER_TAG_PATTERN")"
-  [[ -n "$tag" ]] || die "Không tìm được tag netbox-docker"
+  [[ -n "$tag" ]] || die "Could not find a netbox-docker tag"
   git_checkout "$NETBOX_DOCKER_REPO" "$D" "$tag"
   publish_fact netbox_docker_tag "$tag"
 }
@@ -23,10 +23,10 @@ s_env() {
 }
 s_start() {
   (cd "$D" && docker compose pull -q && docker compose up -d)
-  wait_http http://127.0.0.1:8085/login/ 1200 || die "NetBox chưa trả lời sau 20 phút"
+  wait_http http://127.0.0.1:8085/login/ 1200 || die "NetBox did not answer after 20 minutes"
   publish_fact netbox_url "http://$(my_ip):8085/ (user admin, secrets/netbox/admin_password)"
 }
 role_health() {
-  hc "mọi container NetBox đang chạy" compose_running "$D"
-  hc_http "trang đăng nhập NetBox trả lời" http://127.0.0.1:8085/login/
+  hc "every NetBox container is running" compose_running "$D"
+  hc_http "NetBox login page answers" http://127.0.0.1:8085/login/
 }

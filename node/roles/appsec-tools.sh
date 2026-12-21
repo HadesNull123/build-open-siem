@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Công cụ kiểm thử bảo mật ứng dụng dùng trong CI hoặc chạy tay, đều đóng gói bằng container:
-#   Semgrep CE (LGPL-2.1, quét mã nguồn), OWASP ZAP (Apache 2.0, quét web động), Nuclei (MIT, quét theo template).
-# Chỉ quét hệ thống bạn được phép kiểm thử.
+# Application security testing tools for CI or manual runs, all packaged as containers:
+#   Semgrep CE (LGPL-2.1, source code scanning), OWASP ZAP (Apache 2.0, dynamic web scanning), Nuclei (MIT, template scanning).
+# Only scan systems you are allowed to test.
 # shellcheck disable=SC2034
 STEPS=(docker pull wrappers)
 s_docker() { install_docker; }
@@ -13,9 +13,9 @@ s_wrappers() {
   chmod 755 /usr/local/bin/semgrep /usr/local/bin/zap /usr/local/bin/nuclei
 }
 role_health() {
-  hc "Semgrep chạy được" semgrep --version
-  hc "OWASP ZAP có sẵn" zap zap.sh -version
-  hc "Nuclei chạy được" nuclei -version
+  hc "Semgrep runs" semgrep --version
+  hc "OWASP ZAP available" zap zap.sh -version
+  hc "Nuclei runs" nuclei -version
   integration "Semgrep/ZAP/Nuclei -> DefectDojo" appsec-tools defectdojo manual \
-    "Đẩy kết quả quét vào DefectDojo bằng API import-scan trong pipeline CI"
+    "Push scan results into DefectDojo with the import-scan API in the CI pipeline"
 }

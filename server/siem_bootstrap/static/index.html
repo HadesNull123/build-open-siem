@@ -1,9 +1,9 @@
 <!doctype html>
-<html lang="vi">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Cài đặt cụm SIEM</title>
+<title>SIEM cluster install</title>
 <style>
   :root { --bg:#0f1419; --panel:#182029; --line:#2a3542; --text:#e6edf3; --muted:#8b98a5;
           --ok:#3fb950; --warn:#d29922; --bad:#f85149; --info:#58a6ff; }
@@ -43,79 +43,83 @@
 </head>
 <body>
 <header>
-  <h1 id="title">Cài đặt cụm SIEM</h1>
+  <h1 id="title">SIEM cluster install</h1>
   <span id="state" class="badge WAITING">...</span>
   <span id="statetext" class="muted"></span>
   <span class="right muted" id="updated"></span>
-  <a href="/ui/api/report.html" target="_blank" style="color:var(--info)">Báo cáo triển khai</a>
+  <a href="/ui/api/report.html" target="_blank" style="color:var(--info)">Deployment report</a>
   <a href="/ui/api/report.md" style="color:var(--info)">(.md)</a>
   <span class="muted" id="me"></span>
-  <button id="logout">Đăng xuất</button>
+  <button id="logout">Log out</button>
 </header>
 <main>
   <div>
     <section>
-      <h2>Vai trò theo kế hoạch</h2>
-      <table id="summary"><thead><tr><th>Vai trò</th><th>Kế hoạch</th><th>Đã đăng ký</th><th>Đạt</th><th></th></tr></thead><tbody></tbody></table>
+      <h2>Roles in the plan</h2>
+      <table id="summary"><thead><tr><th>Role</th><th>Planned</th><th>Registered</th><th>Healthy</th><th></th></tr></thead><tbody></tbody></table>
     </section>
     <section style="margin-top:16px">
-      <h2>Luồng tích hợp (dữ liệu đi đầu-cuối)</h2>
-      <table id="integ"><thead><tr><th>Luồng</th><th>Trạng thái</th><th>Chi tiết</th></tr></thead><tbody></tbody></table>
+      <h2>Integration flows (end-to-end data)</h2>
+      <table id="integ"><thead><tr><th>Flow</th><th>Status</th><th>Detail</th></tr></thead><tbody></tbody></table>
     </section>
     <section style="margin-top:16px">
-      <h2>Các node <span class="muted" id="nodecount"></span></h2>
+      <h2>Nodes <span class="muted" id="nodecount"></span></h2>
       <div id="nodes"></div>
     </section>
   </div>
   <div>
     <section>
-      <h2>Lệnh cài trên mỗi node</h2>
-      <div class="muted">Chạy bằng quyền root. Script sẽ hỏi mật khẩu cài đặt rồi cho chọn vai trò.</div>
+      <h2>Install command for each node</h2>
+      <div class="muted">Run as root. The script asks for the install password, then lets you pick roles.</div>
       <div class="cmd" id="cmd">...</div>
-      <div class="muted" style="margin-top:6px">Không cần hỏi (tự động):</div>
+      <div class="muted" style="margin-top:6px">Unattended:</div>
       <div class="cmd" id="cmd2">...</div>
     </section>
     <section style="margin-top:16px" id="exportbox">
-      <h2>Xuất script cài</h2>
-      <div class="muted">Chọn vai trò hoặc nhóm hệ thống. Script tự chứa bộ cài, vẫn đồng bộ với máy chủ này khi chạy.</div>
+      <h2>Export install scripts</h2>
+      <div class="muted">Pick roles or a tool group. The script embeds the installer and still syncs with this server when it runs.</div>
       <div style="margin:8px 0">
-        <label><input type="radio" name="xmode" value="single" checked> Mỗi vai trò một file</label>
-        <label><input type="radio" name="xmode" value="combined"> Gộp các vai trò đã chọn thành một file</label>
-        <label><input type="radio" name="xmode" value="all"> All-in-one (mọi vai trò, chọn khi chạy)</label>
+        <label><input type="radio" name="xmode" value="single" checked> One file per role</label>
+        <label><input type="radio" name="xmode" value="combined"> Selected roles combined in one file</label>
+        <label><input type="radio" name="xmode" value="all"> All-in-one (every role, chosen when it runs)</label>
       </div>
-      <div style="margin:6px 0">Nhóm có sẵn: <select id="xgroup"><option value="">(không)</option></select></div>
+      <div style="margin:6px 0">Predefined group: <select id="xgroup"><option value="">(none)</option></select></div>
       <div id="xroles" style="columns:2; font-size:13px"></div>
-      <div style="margin:8px 0">Hardening CIS:
-        <select id="xharden"><option value="ask">hỏi khi cài</option><option value="yes">luôn bật</option><option value="no">tắt</option></select>
-        Mức <select id="xlevel"><option>1</option><option>2</option></select>
-        Cách cài <select id="xdeploy"><option value="auto">tự chọn</option><option value="native">gói hệ thống</option><option value="docker">Docker</option></select>
+      <div style="margin:8px 0">CIS hardening:
+        <select id="xharden"><option value="ask">ask at install</option><option value="yes">always</option><option value="no">off</option></select>
+        Level <select id="xlevel"><option>1</option><option>2</option></select>
+        Deploy <select id="xdeploy"><option value="auto">auto</option><option value="native">OS packages</option><option value="docker">Docker</option></select>
       </div>
-      <div style="margin:8px 0">Log về SIEM:
-        <select id="xship"><option value="yes">có</option><option value="no">không (giữ tại máy)</option><option value="ask">hỏi khi cài</option></select>
-        đi qua <select id="xfwd"><option value="direct">thẳng về Wazuh</option></select>
+      <div style="margin:8px 0">Logs to SIEM:
+        <select id="xship"><option value="yes">yes</option><option value="no">no (keep local)</option><option value="ask">ask at install</option></select>
+        via <select id="xfwd"><option value="direct">direct to Wazuh</option></select>
       </div>
-      <button id="xgo">Tải script</button> <span class="muted" id="xmsg"></span>
+      <div style="margin:8px 0">Versions:
+        <select id="xversions"><option value="pinned">pinned, tested (recommended)</option><option value="latest">latest stable releases (untested)</option></select>
+        <div id="xvwarn" style="display:none; color:var(--warn); margin-top:4px">Latest stable releases are looked up on each node at install time and have NOT been tested with this installer. A new release can change its configuration and break a step or an integration. The versions used are recorded in the deployment report.</div>
+      </div>
+      <button id="xgo">Download script</button> <span class="muted" id="xmsg"></span>
     </section>
     <section style="margin-top:16px">
-      <h2>Nhật ký <span class="muted" id="logfilter"></span> <button id="clearfilter" style="display:none">Xem tất cả</button></h2>
+      <h2>Event log <span class="muted" id="logfilter"></span> <button id="clearfilter" style="display:none">Show all</button></h2>
       <div class="log" id="log"></div>
     </section>
   </div>
 </main>
 <script>
 const STATE_TEXT = {
-  WAITING: "Chưa có node nào đăng ký",
-  WAITING_NODES: "Đang chờ thêm node theo kế hoạch",
-  INSTALLING: "Các node đang cài",
-  VERIFYING: "Đã cài xong, đang xác minh sức khoẻ",
-  FAILED: "Có node cài lỗi, xem nhật ký",
-  COMPLETE: "Tất cả node đã đạt. Có thể xuất gói bàn giao và xoá máy chủ chung."
+  WAITING: "No node has registered yet",
+  WAITING_NODES: "Waiting for more nodes from the plan",
+  INSTALLING: "Nodes are installing",
+  VERIFYING: "Installed, verifying health",
+  FAILED: "A node failed, see the event log",
+  COMPLETE: "Every node passes. You can export the handover package and delete the bootstrap server."
 };
-const STATUS_TEXT = { registered:"đã đăng ký", installing:"đang cài", waiting:"đang chờ", installed:"đã cài",
-  healthy:"đạt", unhealthy:"chưa đạt", failed:"lỗi" };
+const STATUS_TEXT = { registered:"registered", installing:"installing", waiting:"waiting", installed:"installed",
+  healthy:"healthy", unhealthy:"unhealthy", failed:"failed" };
 let lastEvent = 0, filterNode = "", openNodes = new Set(), nodeNames = {}, isAdmin = false;
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
-const fmt = ts => ts ? new Date(ts*1000).toLocaleString("vi-VN") : "";
+const fmt = ts => ts ? new Date(ts*1000).toLocaleString("en-GB") : "";
 async function j(url, opt) { const r = await fetch(url, opt);
   if (r.status === 401) { location.href = "/login"; throw new Error(401); }
   if (!r.ok) throw new Error(r.status); return r.json(); }
@@ -123,50 +127,50 @@ async function j(url, opt) { const r = await fetch(url, opt);
 async function refresh() {
   try {
     const st = await j("/ui/api/state");
-    document.getElementById("title").textContent = "Cài đặt cụm SIEM: " + (st.cluster_name || "");
+    document.getElementById("title").textContent = "SIEM cluster install: " + (st.cluster_name || "");
     const b = document.getElementById("state"); b.className = "badge " + st.state; b.textContent = st.state;
     let t = STATE_TEXT[st.state] || "";
-    if (st.missing.length) t += " (còn thiếu: " + st.missing.join(", ") + ")";
-    if (st.completed_at) t += " Hoàn tất lúc " + fmt(st.completed_at) + ".";
+    if (st.missing.length) t += " (missing: " + st.missing.join(", ") + ")";
+    if (st.completed_at) t += " Completed at " + fmt(st.completed_at) + ".";
     document.getElementById("statetext").textContent = t;
-    document.getElementById("updated").textContent = "Cập nhật " + new Date().toLocaleTimeString("vi-VN");
+    document.getElementById("updated").textContent = "Updated " + new Date().toLocaleTimeString("en-GB");
     document.querySelector("#summary tbody").innerHTML = st.summary.map(s => {
       const pct = s.planned ? Math.round(100*s.healthy/Math.max(s.planned, s.total)) : (s.total ? Math.round(100*s.healthy/s.total) : 0);
-      return `<tr><td><b>${esc(s.role)}</b><div class="muted">${esc(s.title)}</div></td><td>${s.planned || "tự thêm"}</td>
-        <td>${s.registered}${s.total>s.registered ? " (+"+(s.total-s.registered)+" tự thêm)" : ""}</td><td>${s.healthy}</td>
+      return `<tr><td><b>${esc(s.role)}</b><div class="muted">${esc(s.title)}</div></td><td>${s.planned || "auto"}</td>
+        <td>${s.registered}${s.total>s.registered ? " (+"+(s.total-s.registered)+" auto)" : ""}</td><td>${s.healthy}</td>
         <td><div class="bar"><div style="width:${pct}%"></div></div></td></tr>`;
     }).join("");
-    const IST = {verified: ["đã kiểm chứng", "st-healthy"], failed: ["chưa thông", "st-failed"],
-                 pending: ["đang chờ", "st-waiting"], manual: ["cần làm tay", "st-installing"]};
+    const IST = {verified: ["verified", "st-healthy"], failed: ["failing", "st-failed"],
+                 pending: ["pending", "st-waiting"], manual: ["manual step", "st-installing"]};
     document.querySelector("#integ tbody").innerHTML = (st.integrations || []).map(i =>
       `<tr><td>${esc(i.name)}</td><td class="${(IST[i.status]||[])[1]||""}">${(IST[i.status]||[i.status])[0]}</td>
-       <td class="muted">${esc(i.detail || "")}</td></tr>`).join("") || '<tr><td colspan="3" class="muted">chưa có</td></tr>';
+       <td class="muted">${esc(i.detail || "")}</td></tr>`).join("") || '<tr><td colspan="3" class="muted">none yet</td></tr>';
     document.getElementById("nodecount").textContent = `(${st.nodes.length})`;
     st.nodes.forEach(n => nodeNames[n.id] = n.hostname);
     document.getElementById("nodes").innerHTML = st.nodes.map(n => {
       const anyFail = n.roles.some(r => r.status === "failed");
       const dot = n.ok ? "ok" : (anyFail ? "bad" : "no");
       const roles = n.roles.map(r => `
-        <tr><td><b>${esc(r.name)}</b><div class="muted">${esc(r.role)}${r.requested ? "" : " (tự thêm)"}</div></td>
+        <tr><td><b>${esc(r.name)}</b><div class="muted">${esc(r.role)}${r.requested ? "" : " (auto)"}</div></td>
         <td class="st-${r.status}">${STATUS_TEXT[r.status] || r.status}</td>
         <td>${esc(r.step || "")}<div class="bar"><div style="width:${r.progress}%"></div></div></td>
         <td><ul class="checks">${r.checks.map(c => `<li><span class="dot ${c.ok ? "ok" : "bad"}"></span> ${esc(c.name)}
-          ${c.ok ? "" : `<span class="muted">: ${esc(c.detail)}</span>`}</li>`).join("") || '<span class="muted">chưa có</span>'}</ul></td></tr>`).join("");
-      const ports = n.ports.length ? `<div class="muted">Máy chủ chung kết nối thử: ${n.ports.map(p =>
+          ${c.ok ? "" : `<span class="muted">: ${esc(c.detail)}</span>`}</li>`).join("") || '<span class="muted">none yet</span>'}</ul></td></tr>`).join("");
+      const ports = n.ports.length ? `<div class="muted">Port checks from the bootstrap server: ${n.ports.map(p =>
           `<span class="dot ${p.ok ? "ok" : "bad"}"></span> ${p.port}`).join(" ")}</div>` : "";
       return `<div class="node ${openNodes.has(n.id) ? "open" : ""}" data-id="${n.id}">
         <div class="head"><span class="dot ${dot}"></span><b>${esc(n.hostname)}</b>
           <span class="muted">${esc(n.ip)} · ${esc(n.os || "")}</span>
           <span class="muted">${n.roles.map(r => esc(r.name)).join(", ")}</span>
-          <span class="muted">${n.opts && n.opts.deploy_mode ? "· " + esc(n.opts.deploy_mode) : ""}${n.opts && n.opts.hardening && n.opts.hardening.enabled ? " · CIS L" + n.opts.hardening.level : ""}${n.opts && n.opts.log_shipping ? " · log: " + esc(n.opts.log_shipping.enabled ? n.opts.log_shipping.via : "không gửi") : ""}</span>
-          <span class="right muted">${n.finalized_at ? "đã kết thúc " + fmt(n.finalized_at) : "liên lạc " + fmt(n.last_seen)}</span></div>
-        <div class="body"><table><thead><tr><th>Node</th><th>Trạng thái</th><th>Bước</th><th>Kiểm tra sức khoẻ</th></tr></thead>
+          <span class="muted">${n.opts && n.opts.deploy_mode ? "· " + esc(n.opts.deploy_mode) : ""}${n.opts && n.opts.hardening && n.opts.hardening.enabled ? " · CIS L" + n.opts.hardening.level : ""}${n.opts && n.opts.versions === "latest" ? " · versions: latest (untested)" : ""}${n.opts && n.opts.log_shipping ? " · log: " + esc(n.opts.log_shipping.enabled ? n.opts.log_shipping.via : "local only") : ""}</span>
+          <span class="right muted">${n.finalized_at ? "finished " + fmt(n.finalized_at) : "last seen " + fmt(n.last_seen)}</span></div>
+        <div class="body"><table><thead><tr><th>Node</th><th>Status</th><th>Step</th><th>Health checks</th></tr></thead>
           <tbody>${roles}</tbody></table>${ports}
-          <div style="margin-top:8px"><button data-log="${n.id}">Xem nhật ký node</button>
-          ${isAdmin ? `<button data-del="${n.id}">Xoá khỏi danh sách</button>` : ""}</div></div></div>`;
+          <div style="margin-top:8px"><button data-log="${n.id}">Node event log</button>
+          ${isAdmin ? `<button data-del="${n.id}">Remove from list</button>` : ""}</div></div></div>`;
     }).join("");
   } catch (e) {
-    document.getElementById("statetext").textContent = "Không lấy được trạng thái: " + e.message;
+    document.getElementById("statetext").textContent = "Could not load the state: " + e.message;
   }
 }
 
@@ -179,8 +183,8 @@ async function loadEvents(reset) {
     const atBottom = box.scrollTop + box.clientHeight >= box.scrollHeight - 20;
     box.insertAdjacentHTML("beforeend", evs.map(e => {
       lastEvent = Math.max(lastEvent, e.id);
-      const who = e.node_id ? (nodeNames[e.node_id] || e.node_id.slice(0,8)) : "máy chủ chung";
-      return `<div class="lv-${e.level}">${new Date(e.ts*1000).toLocaleTimeString("vi-VN")} ${esc(who)}` +
+      const who = e.node_id ? (nodeNames[e.node_id] || e.node_id.slice(0,8)) : "bootstrap";
+      return `<div class="lv-${e.level}">${new Date(e.ts*1000).toLocaleTimeString("en-GB")} ${esc(who)}` +
         `${e.role ? " " + esc(e.role) : ""}${e.step ? "/" + esc(e.step) : ""}: ${esc(e.message)}</div>`;
     }).join(""));
     if (atBottom || reset) box.scrollTop = box.scrollHeight;
@@ -192,10 +196,10 @@ document.addEventListener("click", async ev => {
   if (head) { const n = head.parentElement; n.classList.toggle("open");
     n.classList.contains("open") ? openNodes.add(n.dataset.id) : openNodes.delete(n.dataset.id); return; }
   if (ev.target.dataset.log) { filterNode = ev.target.dataset.log;
-    document.getElementById("logfilter").textContent = "của " + (nodeNames[filterNode] || "");
+    document.getElementById("logfilter").textContent = "for " + (nodeNames[filterNode] || "");
     document.getElementById("clearfilter").style.display = ""; loadEvents(true); }
   if (ev.target.dataset.del) {
-    if (!confirm("Xoá node này khỏi danh sách theo dõi? Phần mềm đã cài trên máy không bị gỡ.")) return;
+    if (!confirm("Remove this node from the list? Software installed on the machine is not removed.")) return;
     await fetch("/ui/api/nodes/" + ev.target.dataset.del, {method: "DELETE"}); refresh(); }
   if (ev.target.id === "xgo") {
     const mode = document.querySelector("input[name=xmode]:checked").value;
@@ -203,21 +207,27 @@ document.addEventListener("click", async ev => {
     const q = new URLSearchParams({mode, roles, group: document.getElementById("xgroup").value,
       harden: document.getElementById("xharden").value, level: document.getElementById("xlevel").value,
       deploy_mode: document.getElementById("xdeploy").value, ship_logs: document.getElementById("xship").value,
-      forwarder: document.getElementById("xfwd").value});
+      forwarder: document.getElementById("xfwd").value, versions: document.getElementById("xversions").value});
     const r = await fetch("/ui/api/export/script?" + q);
     const msg = document.getElementById("xmsg");
     if (!r.ok) { msg.textContent = (await r.json()).detail; return; }
     const name = (r.headers.get("Content-Disposition") || "").split('filename="')[1]?.replace('"', "") || "install.sh";
     const a = document.createElement("a"); a.href = URL.createObjectURL(await r.blob()); a.download = name; a.click();
-    msg.textContent = "Đã tải " + name; }
+    msg.textContent = "Downloaded " + name; }
+  if (ev.target.id === "xversions") return;
   if (ev.target.id === "logout") { await fetch("/ui/logout", {method: "POST"}); location.href = "/login"; return; }
   if (ev.target.id === "clearfilter") { filterNode = ""; ev.target.style.display = "none";
     document.getElementById("logfilter").textContent = ""; loadEvents(true); }
 });
 
+document.addEventListener("change", ev => {
+  if (ev.target.id === "xversions")
+    document.getElementById("xvwarn").style.display = ev.target.value === "latest" ? "" : "none";
+});
+
 (async () => {
   try { const me = await j("/ui/api/me"); isAdmin = me.is_admin;
-    document.getElementById("me").textContent = "Đăng nhập: " + me.username + (me.is_admin ? " (quản trị)" : " (chỉ xem)");
+    document.getElementById("me").textContent = "Signed in: " + me.username + (me.is_admin ? " (admin)" : " (read-only)");
     const xo = await j("/ui/api/export/options");
     document.getElementById("xroles").innerHTML = xo.roles.map(r =>
       `<label style="display:block"><input type="checkbox" value="${esc(r.id)}"> ${esc(r.id)}${r.planned ? " (" + r.planned + ")" : ""}${r.docker ? " · docker" : ""}</label>`).join("");

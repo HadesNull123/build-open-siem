@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Vai trò "common": chạy trên mọi máy trước các vai trò khác.
+# Role "common": runs on every machine before the other roles.
 # shellcheck disable=SC2034
 STEPS=(packages chrony node_exporter)
 
@@ -15,20 +15,20 @@ s_chrony() {
     mkdir -p /etc/chrony/sources.d
     : >/etc/chrony/sources.d/siem.sources
     for s in $servers; do echo "server $s iburst" >>/etc/chrony/sources.d/siem.sources; done
-    # Chỉ dùng NTP nội bộ: tắt các dòng pool mặc định
+    # Internal NTP only: disable the default pool lines
     sed -i 's/^\(pool .*\)$/# siem-installer: \1/' /etc/chrony/chrony.conf
     grep -q '^sourcedir /etc/chrony/sources.d' /etc/chrony/chrony.conf \
       || echo 'sourcedir /etc/chrony/sources.d' >>/etc/chrony/chrony.conf
   fi
   if ! has_systemd; then
-    # Container thử nghiệm: không được chỉnh giờ hệ thống, chạy chronyd ở chế độ chỉ đo (-x) và không tách nền
+    # Test container: the system clock cannot be changed, run chronyd in measure-only mode (-x) in the foreground
     echo 'DAEMON_OPTS="-F 1 -x -n"' >/etc/default/chrony
   fi
   svc_start chrony
 }
 
 s_node_exporter() {
-  # Để Prometheus (vai trò monitoring) thu số liệu CPU, RAM, đĩa của mọi máy
+  # Lets Prometheus (monitoring role) collect CPU, RAM and disk metrics from every machine
   svc_start prometheus-node-exporter
   wait_port 9100 60
 }
@@ -42,10 +42,10 @@ role_health() {
   grep -q 'Leap status *: Normal' <<<"$tracking" && synced=1
   offset="$(awk '/^System time/{print $4}' <<<"$tracking")"
   if ((synced)) && awk -v o="${offset:-9}" 'BEGIN{exit !(o<1)}'; then
-    hc "đồng bộ giờ, lệch < 1 giây (lệch ${offset}s)" true
+    hc "time synchronised, offset < 1 second (offset ${offset}s)" true
   elif [[ "$(plan_opt test_mode)" == True ]]; then
-    hc "đồng bộ giờ (test_mode: máy thử không tới được NTP, chỉ kiểm tra chronyd chạy)" svc_active chrony
+    hc "time sync (test_mode: the test machine cannot reach NTP, only checks that chronyd runs)" svc_active chrony
   else
-    hc "đồng bộ giờ, lệch < 1 giây" bash -c "echo 'chưa đồng bộ: $(grep -E "Leap|System time" <<<"$tracking" | tr '\n' ' ')'; false"
+    hc "time synchronised, offset < 1 second" bash -c "echo 'not synchronised: $(grep -E "Leap|System time" <<<"$tracking" | tr '\n' ' ')'; false"
   fi
 }

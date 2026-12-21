@@ -1,35 +1,35 @@
 #!/usr/bin/env bash
-# Hardening hệ điều hành theo CIS Ubuntu Linux Benchmark (mặc định Level 1, tuỳ chọn Level 2), chạy TRƯỚC khi
-# cài thành phần. Mỗi bước ghi số mục CIS tham chiếu (theo nhóm mục của benchmark Ubuntu 22.04/24.04; số mục cụ thể
-# có thể lệch giữa các phiên bản benchmark). Mọi file bị sửa được sao lưu; hoàn tác bằng /usr/local/sbin/siem-hardening-undo.
+# OS hardening following the CIS Ubuntu Linux Benchmark (Level 1 by default, Level 2 optional), run BEFORE the
+# components are installed. Each step records the CIS item it refers to (grouped as in the Ubuntu 22.04/24.04
+# benchmarks; exact numbers can differ between benchmark versions). Every changed file is backed up; undo with /usr/local/sbin/siem-hardening-undo.
 #
-# Chống tự khoá: luôn mở cổng SSH đang dùng, kiểm tra "sshd -t" trước khi nạp, không tắt đăng nhập bằng mật khẩu
-# trừ khi đã có SSH key và người cài chọn --ssh-key-only.
+# Lock-out protection: the SSH port in use is always kept open, "sshd -t" is checked before reloading, and password
+# login is only disabled when an SSH key exists and the operator chose --ssh-key-only.
 #
-# Chế độ Docker (node có vai trò chạy bằng Docker hoặc chọn --deploy-mode docker): tự bỏ qua các mục CIS làm Docker
-# hỏng (ip_forward, chặn FORWARD, cấm module overlay/br_netfilter) và áp các mục CIS Docker Benchmark thay thế.
+# Docker mode (node with Docker-based roles or --deploy-mode docker): CIS items that break Docker are skipped
+# (ip_forward, blocking FORWARD, blacklisting overlay/br_netfilter) and CIS Docker Benchmark items are applied instead.
 # shellcheck disable=SC2034
 STEPS=(lynis_before backup kernel_modules sysctl ssh auditd updates fail2ban apparmor services accounts firewall docker_daemon)
 
 HB="$SIEM_STATE/hardening"
-MANIFEST="$HB/manifest.tsv"      # loại<TAB>đường dẫn (backup|created)
-CONTROLS="$HB/controls.tsv"      # mục CIS<TAB>trạng thái<TAB>ghi chú
+MANIFEST="$HB/manifest.tsv"      # type<TAB>path (backup|created)
+CONTROLS="$HB/controls.tsv"      # CIS item<TAB>status<TAB>note
 
 level() { local l; l="$(json_get "$SIEM_ETC/node.json" "d.get('hardening',{}).get('level',1)")"; echo "${l:-1}"; }
 docker_mode() { [[ "$(json_get "$SIEM_ETC/node.json" "d.get('deploy_mode','native')")" == docker ]]; }
 test_mode() { [[ "$(plan_opt test_mode)" == True ]]; }
 ssh_key_only() { [[ "$(json_get "$SIEM_ETC/node.json" "d.get('hardening',{}).get('ssh_key_only',False)")" == True ]]; }
 
-control() { # control "CIS x.y" applied|skipped|warn "ghi chú"
+control() { # control "CIS x.y" applied|skipped|warn "note"
   mkdir -p "$HB"
   printf '%s\t%s\t%s\n' "$1" "$2" "$3" >>"$CONTROLS"
   case "$2" in
-    applied) echo "[CIS $1] áp dụng: $3" ;;
-    skipped) echo "[CIS $1] BỎ QUA: $3"; report warn "CIS $1 bỏ qua: $3" ;;
+    applied) echo "[CIS $1] applied: $3" ;;
+    skipped) echo "[CIS $1] SKIPPED: $3"; report warn "CIS $1 skipped: $3" ;;
     *) echo "[CIS $1] $2: $3" ;;
   esac
 }
-# Sao lưu file trước khi sửa (một lần cho mỗi file)
+# Back up a file before changing it (once per file)
 keep() {
   local f
   for f in "$@"; do
@@ -43,7 +43,7 @@ keep() {
     fi
   done
 }
-can_kernel() { has_systemd && ! test_mode; }   # container thử nghiệm không đổi được kernel/iptables
+can_kernel() { has_systemd && ! test_mode; }   # test containers cannot change the kernel or iptables
 
 lynis_score() { lynis audit system --quick --no-colors 2>/dev/null | awk -F'[: ]+' '/Hardening index/{print $4; exit}'; }
 
@@ -51,7 +51,7 @@ s_lynis_before() {
   apt_install lynis
   local s; s="$(lynis_score || true)"
   mkdir -p "$HB"; echo "${s:-?}" >"$HB/lynis-before"
-  note "Điểm Lynis trước hardening: ${s:-không đo được}"
+  note "Lynis score before hardening: ${s:-not measured}"
   kv_put "hardening/$(hostname -s)/lynis_before" "${s:-?}"
 }
 
@@ -60,26 +60,26 @@ s_backup() {
   : >"$CONTROLS"
   cat >/usr/local/sbin/siem-hardening-undo <<EOF
 #!/usr/bin/env bash
-# Hoàn tác hardening của siem-installer: khôi phục file đã sao lưu, xoá file đã tạo, tắt ufw.
+# Undo the siem-installer hardening: restore backed-up files, delete created files, disable ufw.
 set -u
 HB="$HB"
-[[ \$(id -u) == 0 ]] || { echo "Cần root"; exit 1; }
-read -r -p "Hoàn tác toàn bộ hardening trên máy này? (yes/no) " a; [[ "\$a" == yes ]] || exit 1
+[[ \$(id -u) == 0 ]] || { echo "Root required"; exit 1; }
+read -r -p "Undo all hardening on this machine? (yes/no) " a; [[ "\$a" == yes ]] || exit 1
 command -v ufw >/dev/null && ufw --force disable
 tac "\$HB/manifest.tsv" | while IFS=\$'\t' read -r kind path; do
   case "\$kind" in
-    backup) cp -a "\$HB/backup\$path" "\$path" && echo "khôi phục \$path" ;;
-    created) rm -rf "\$path" && echo "xoá \$path" ;;
+    backup) cp -a "\$HB/backup\$path" "\$path" && echo "restored \$path" ;;
+    created) rm -rf "\$path" && echo "deleted \$path" ;;
   esac
 done
 sysctl --system >/dev/null 2>&1
 command -v augenrules >/dev/null && augenrules --load >/dev/null 2>&1
 systemctl reload ssh 2>/dev/null || systemctl reload sshd 2>/dev/null
 systemctl restart auditd fail2ban 2>/dev/null
-echo "Xong. Gói đã gỡ (nếu có) xem trong \$HB/removed-packages.txt"
+echo "Done. Removed packages (if any) are listed in \$HB/removed-packages.txt"
 EOF
   chmod 700 /usr/local/sbin/siem-hardening-undo
-  control "0" applied "sao lưu vào $HB, hoàn tác bằng siem-hardening-undo"
+  control "0" applied "backup in $HB, undo with siem-hardening-undo"
 }
 
 s_kernel_modules() {
@@ -88,9 +88,9 @@ s_kernel_modules() {
   keep "$f"
   : >"$f"
   for m in "${mods[@]}"; do printf 'install %s /bin/false\nblacklist %s\n' "$m" "$m" >>"$f"; done
-  control "1.1.1" applied "cấm nạp module hệ thống file ít dùng: ${mods[*]}"
+  control "1.1.1" applied "blacklisted rarely used filesystem modules: ${mods[*]}"
   if docker_mode; then
-    control "1.1.1 (overlay, br_netfilter)" skipped "chế độ Docker: Docker cần overlay và br_netfilter"
+    control "1.1.1 (overlay, br_netfilter)" skipped "Docker mode: Docker needs overlay and br_netfilter"
   fi
 }
 
@@ -98,7 +98,7 @@ s_sysctl() {
   local f=/etc/sysctl.d/60-siem-cis.conf
   keep "$f"
   cat >"$f" <<'EOF'
-# siem-installer: CIS 3.3 (tham số mạng) và 1.5 (bảo vệ tiến trình)
+# siem-installer: CIS 3.3 (network parameters) and 1.5 (process hardening)
 net.ipv4.conf.all.send_redirects = 0
 net.ipv4.conf.default.send_redirects = 0
 net.ipv4.conf.all.accept_redirects = 0
@@ -127,17 +127,17 @@ fs.protected_hardlinks = 1
 fs.protected_symlinks = 1
 EOF
   if docker_mode; then
-    control "3.3.1 (ip_forward=0)" skipped "chế độ Docker: container cần chuyển tiếp gói (net.ipv4.ip_forward=1)"
+    control "3.3.1 (ip_forward=0)" skipped "Docker mode: containers need packet forwarding (net.ipv4.ip_forward=1)"
   else
     printf 'net.ipv4.ip_forward = 0\nnet.ipv6.conf.all.forwarding = 0\n' >>"$f"
-    control "3.3.1" applied "tắt chuyển tiếp gói IPv4/IPv6"
+    control "3.3.1" applied "IPv4/IPv6 packet forwarding disabled"
   fi
   if can_kernel; then
     sysctl -p "$f" >/dev/null
-    control "3.3, 1.5" applied "tham số kernel mạng, ASLR, ptrace, core dump"
+    control "3.3, 1.5" applied "network kernel parameters, ASLR, ptrace, core dumps"
   else
     sysctl -p "$f" >/dev/null 2>&1 || true
-    control "3.3, 1.5" warn "đã ghi $f; container thử nghiệm không áp được vào kernel"
+    control "3.3, 1.5" warn "wrote $f; a test container cannot apply it to the kernel"
   fi
 }
 
@@ -154,27 +154,27 @@ s_ssh() {
   apt_install openssh-server
   local f=/etc/ssh/sshd_config.d/00-siem-cis.conf root_login=prohibit-password pw_auth="" fwd=no
   keep "$f" /etc/issue.net
-  echo "Hệ thống được giám sát. Chỉ người được phép mới được truy cập." >/etc/issue.net
+  echo "This system is monitored. Authorised access only." >/etc/issue.net
   if ssh_key_only; then
     if has_admin_key; then
       pw_auth="PasswordAuthentication no"
-      control "5.1 (PasswordAuthentication no)" applied "chỉ đăng nhập SSH bằng key"
+      control "5.1 (PasswordAuthentication no)" applied "SSH login with keys only"
     else
-      control "5.1 (PasswordAuthentication no)" skipped "không thấy authorized_keys nào: giữ đăng nhập mật khẩu để tránh tự khoá"
+      control "5.1 (PasswordAuthentication no)" skipped "no authorized_keys found: password login kept to avoid lock-out"
     fi
   else
-    control "5.1 (PasswordAuthentication no)" skipped "người cài không chọn --ssh-key-only"
+    control "5.1 (PasswordAuthentication no)" skipped "the operator did not choose --ssh-key-only"
   fi
   if (( $(level) >= 2 )) && has_admin_key && compgen -G "/home/*/.ssh/authorized_keys" >/dev/null; then
     root_login=no
   fi
-  # Node Greenbone mở giao diện ở 127.0.0.1: cần SSH tunnel
+  # The Greenbone node serves its UI on 127.0.0.1: an SSH tunnel is needed
   if json_get "$SIEM_ETC/node.json" "'greenbone' in d['roles']" | grep -q True; then
     fwd=local
-    control "5.1 (AllowTcpForwarding no)" skipped "node Greenbone cần SSH tunnel tới 127.0.0.1:9392, chỉ cho chuyển tiếp local"
+    control "5.1 (AllowTcpForwarding no)" skipped "the Greenbone node needs an SSH tunnel to 127.0.0.1:9392, only local forwarding allowed"
   fi
   cat >"$f" <<EOF
-# siem-installer: CIS 5.1 (SSH Server). File này được nạp trước sshd_config chính.
+# siem-installer: CIS 5.1 (SSH Server). This file is loaded before the main sshd_config.
 LogLevel VERBOSE
 PermitRootLogin $root_login
 ${pw_auth}
@@ -200,11 +200,11 @@ EOF
   install -d -m 0755 -o root -g root /run/sshd
   if ! sshd -t; then
     cp -a "$HB/backup$f" "$f" 2>/dev/null || rm -f "$f"
-    die "Cấu hình SSH mới không hợp lệ, đã gỡ để tránh khoá máy"
+    die "The new SSH configuration is invalid and was removed to avoid locking the machine"
   fi
   chmod 600 /etc/ssh/sshd_config
   if has_systemd; then systemctl reload ssh 2>/dev/null || systemctl reload sshd; fi
-  control "5.1" applied "SSH: PermitRootLogin $root_login, MaxAuthTries 4, mã hoá mạnh, banner, timeout phiên"
+  control "5.1" applied "SSH: PermitRootLogin $root_login, MaxAuthTries 4, strong ciphers, banner, session timeout"
 }
 
 s_auditd() {
@@ -247,7 +247,7 @@ s_auditd() {
 EOF
   if docker_mode; then
     cat >>"$f" <<'EOF'
-## CIS Docker Benchmark 1.1.x: giám sát Docker daemon và cấu hình
+## CIS Docker Benchmark 1.1.x: audit the Docker daemon and its configuration
 -w /usr/bin/dockerd -p rwxa -k docker
 -w /var/lib/docker -p wa -k docker
 -w /etc/docker -p wa -k docker
@@ -258,19 +258,19 @@ EOF
 -w /usr/bin/containerd -p wa -k docker
 -w /usr/bin/runc -p wa -k docker
 EOF
-    control "Docker 1.1.3-1.1.18" applied "auditd giám sát Docker daemon, /var/lib/docker, /etc/docker"
+    control "Docker 1.1.3-1.1.18" applied "auditd watches the Docker daemon, /var/lib/docker, /etc/docker"
   fi
   if (( $(level) >= 2 )); then
     echo "-e 2" >>"$f"
-    control "6.3.3.x (-e 2)" applied "Level 2: khoá luật audit tới lần khởi động lại"
+    control "6.3.3.x (-e 2)" applied "Level 2: audit rules locked until the next reboot"
   fi
   sed -i 's/^max_log_file_action.*/max_log_file_action = keep_logs/' /etc/audit/auditd.conf
   if can_kernel; then
     augenrules --load
     svc_start auditd
-    control "6.2, 6.3" applied "auditd bật, luật theo dõi thay đổi tài khoản, quyền, giờ, module kernel"
+    control "6.2, 6.3" applied "auditd enabled, rules watch account, permission, time and kernel module changes"
   else
-    control "6.2, 6.3" warn "đã ghi luật; container thử nghiệm không có audit kernel nên không chạy auditd"
+    control "6.2, 6.3" warn "rules written; a test container has no kernel audit so auditd does not run"
   fi
 }
 
@@ -279,7 +279,7 @@ s_updates() {
   local f=/etc/apt/apt.conf.d/20auto-upgrades
   keep "$f"
   printf 'APT::Periodic::Update-Package-Lists "1";\nAPT::Periodic::Unattended-Upgrade "1";\n' >"$f"
-  control "1.2" applied "tự cài bản vá bảo mật (unattended-upgrades, chỉ kênh security)"
+  control "1.2" applied "automatic security updates (unattended-upgrades, security channel only)"
 }
 
 s_fail2ban() {
@@ -296,16 +296,16 @@ ignoreip = 127.0.0.1/8 ::1 $(plan_opt trusted_cidr)
 enabled = true
 backend = systemd
 EOF
-  if can_kernel; then svc_start fail2ban; control "5.1 (bổ trợ)" applied "fail2ban chặn dò mật khẩu SSH (bỏ qua dải tin cậy)"
-  else control "5.1 (bổ trợ)" warn "đã cấu hình fail2ban; container thử nghiệm không chạy được"; fi
+  if can_kernel; then svc_start fail2ban; control "5.1 (supplement)" applied "fail2ban blocks SSH password guessing (trusted range exempt)"
+  else control "5.1 (supplement)" warn "fail2ban configured; it cannot run in a test container"; fi
 }
 
 s_apparmor() {
   apt_install apparmor apparmor-utils
   if can_kernel && aa-status --enabled 2>/dev/null; then
-    control "1.3.1, 1.3.2" applied "AppArmor bật, profile ở chế độ enforce theo mặc định Ubuntu"
+    control "1.3.1, 1.3.2" applied "AppArmor enabled, profiles in enforce mode as Ubuntu ships them"
   else
-    control "1.3.1" warn "AppArmor chưa bật trên kernel này (kiểm tra apparmor=1 security=apparmor trong GRUB)"
+    control "1.3.1" warn "AppArmor is not enabled on this kernel (check apparmor=1 security=apparmor in GRUB)"
   fi
 }
 
@@ -315,7 +315,7 @@ s_services() {
     if pkg_installed "$p"; then apt-get purge -y -qq "$p" && removed+=("$p"); fi
   done
   printf '%s\n' "${removed[@]}" >>"$HB/removed-packages.txt"
-  control "2.1, 2.2" applied "gỡ dịch vụ và client không cần: ${removed[*]:-không có gói nào}"
+  control "2.1, 2.2" applied "removed unneeded services and clients: ${removed[*]:-no packages}"
 }
 
 s_accounts() {
@@ -326,7 +326,7 @@ s_accounts() {
   chmod 640 /etc/shadow /etc/gshadow 2>/dev/null || true
   chown root:shadow /etc/shadow /etc/gshadow 2>/dev/null || true
   chmod 644 /etc/passwd /etc/group
-  control "5.4.1, 5.4.2, 7.1" applied "hạn mật khẩu 365 ngày, umask 027 cho shell đăng nhập, quyền file tài khoản"
+  control "5.4.1, 5.4.2, 7.1" applied "password expiry 365 days, umask 027 for login shells, account file permissions"
 }
 
 s_firewall() {
@@ -337,7 +337,7 @@ s_firewall() {
   ufw --force reset >/dev/null 2>&1 || true
   ufw default deny incoming
   ufw default allow outgoing
-  ufw allow "$sp/tcp" comment "SSH (giữ để không tự khoá)"
+  ufw allow "$sp/tcp" comment "SSH (kept open to avoid lock-out)"
   ufw allow from "$cidr" to any port 9100 proto tcp comment "node_exporter"
   for p in $(json_get "$SIEM_ETC/node.json" "' '.join(str(x) for x in d.get('open_ports',[]))"); do
     ufw allow from "$cidr" to any port "$p" proto tcp comment "siem role"
@@ -347,11 +347,11 @@ s_firewall() {
   fi
   if docker_mode; then
     sed -i 's/^DEFAULT_FORWARD_POLICY=.*/DEFAULT_FORWARD_POLICY="DROP"/' /etc/default/ufw
-    # Cổng Docker công bố đi vòng qua UFW: chặn kết nối mới từ ngoài dải tin cậy bằng chuỗi DOCKER-USER
+    # Ports published by Docker bypass UFW: block new connections from outside the trusted range in the DOCKER-USER chain
     if ! grep -q 'siem-installer DOCKER-USER' /etc/ufw/after.rules; then
       local ext; ext="$(ip -4 route show default | awk '{print $5; exit}')"
       cat >>/etc/ufw/after.rules <<EOF
-# siem-installer DOCKER-USER: cổng container chỉ nhận kết nối từ $cidr
+# siem-installer DOCKER-USER: container ports only accept connections from $cidr
 *filter
 :DOCKER-USER - [0:0]
 -A DOCKER-USER -m conntrack --ctstate RELATED,ESTABLISHED -j RETURN
@@ -361,19 +361,19 @@ s_firewall() {
 COMMIT
 EOF
     fi
-    control "4.x + Docker 5.x" applied "Docker công bố cổng vượt UFW nên lọc thêm ở DOCKER-USER theo dải tin cậy"
+    control "4.x + Docker 5.x" applied "Docker publishes ports around UFW, so DOCKER-USER also filters by the trusted range"
   fi
   if can_kernel; then
     ufw --force enable
-    control "4.1, 4.2" applied "UFW: chặn mọi kết nối vào, mở SSH $sp, mở cổng vai trò cho $cidr"
+    control "4.1, 4.2" applied "UFW: deny all inbound, allow SSH $sp, allow role ports from $cidr"
   else
-    control "4.1, 4.2" warn "đã soạn luật UFW nhưng không bật trong container thử nghiệm (để không chạm iptables của máy chủ)"
+    control "4.1, 4.2" warn "UFW rules prepared but not enabled in a test container (the host's iptables stay untouched)"
   fi
 }
 
 s_docker_daemon() {
   if ! docker_mode; then
-    control "Docker 2.x" skipped "node không chạy Docker"
+    control "Docker 2.x" skipped "the node does not run Docker"
     return 0
   fi
   local f=/etc/docker/daemon.json
@@ -384,35 +384,35 @@ import json, os, sys
 p = sys.argv[1]
 d = json.load(open(p)) if os.path.exists(p) and os.path.getsize(p) else {}
 d.update({
-    "icc": False,                       # CIS Docker 2.2: chặn liên lạc giữa container trên bridge mặc định
+    "icc": False,                       # CIS Docker 2.2: no traffic between containers on the default bridge
     "live-restore": True,               # 2.15
     "userland-proxy": False,            # 2.16
-    "log-driver": "json-file",          # 2.13 + giới hạn dung lượng log
+    "log-driver": "json-file",          # 2.13 + log size limits
     "log-opts": {"max-size": "50m", "max-file": "5"},
     "default-ulimits": {"nofile": {"Name": "nofile", "Hard": 1048576, "Soft": 1048576}},
 })
 json.dump(d, open(p, "w"), indent=2)
 PY
   chmod 644 "$f"
-  control "Docker 2.2, 2.13, 2.15, 2.16" applied "daemon.json: icc=false, live-restore, tắt userland-proxy, giới hạn log"
-  control "Docker 2.10 (userns-remap)" skipped "làm hỏng quyền volume của MISP, Shuffle, Greenbone; bật tay nếu cần"
-  control "Docker 2.18 (no-new-privileges)" skipped "một số image (MISP, Greenbone) cần setuid bên trong; đặt theo từng container"
+  control "Docker 2.2, 2.13, 2.15, 2.16" applied "daemon.json: icc=false, live-restore, userland-proxy off, log limits"
+  control "Docker 2.10 (userns-remap)" skipped "breaks volume permissions of MISP, Shuffle, Greenbone; enable by hand if needed"
+  control "Docker 2.18 (no-new-privileges)" skipped "some images (MISP, Greenbone) need setuid inside; set per container"
   if command -v docker >/dev/null && can_kernel; then svc_start docker; fi
 }
 
 role_health() {
-  hc "file sshd hợp lệ (sshd -t)" bash -c "install -d -m 0755 /run/sshd; sshd -t"
-  hc "cấu hình SSH CIS đã đặt" test -f /etc/ssh/sshd_config.d/00-siem-cis.conf
-  hc "tham số kernel CIS đã ghi" test -f /etc/sysctl.d/60-siem-cis.conf
-  hc "luật audit CIS đã ghi" test -f /etc/audit/rules.d/50-siem-cis.rules
-  hc "tự cập nhật bản vá bảo mật bật" grep -q 'Unattended-Upgrade "1"' /etc/apt/apt.conf.d/20auto-upgrades
-  hc "có script hoàn tác" test -x /usr/local/sbin/siem-hardening-undo
+  hc "sshd configuration valid (sshd -t)" bash -c "install -d -m 0755 /run/sshd; sshd -t"
+  hc "CIS SSH configuration in place" test -f /etc/ssh/sshd_config.d/00-siem-cis.conf
+  hc "CIS kernel parameters written" test -f /etc/sysctl.d/60-siem-cis.conf
+  hc "CIS audit rules written" test -f /etc/audit/rules.d/50-siem-cis.rules
+  hc "automatic security updates enabled" grep -q 'Unattended-Upgrade "1"' /etc/apt/apt.conf.d/20auto-upgrades
+  hc "undo script present" test -x /usr/local/sbin/siem-hardening-undo
   if can_kernel; then
     hc "net.ipv4.conf.all.accept_redirects = 0" bash -c '[ "$(sysctl -n net.ipv4.conf.all.accept_redirects)" = 0 ]'
     hc_svc auditd
     hc_svc fail2ban
-    hc "UFW đang bật" bash -c 'ufw status | grep -q "Status: active"'
+    hc "UFW is active" bash -c 'ufw status | grep -q "Status: active"'
   else
-    hc "phần kernel/iptables (test_mode: bỏ qua vì chạy trong container)" true
+    hc "kernel/iptables part (test_mode: skipped inside a container)" true
   fi
 }

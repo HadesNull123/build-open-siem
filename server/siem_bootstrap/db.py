@@ -1,4 +1,4 @@
-"""Lưu trạng thái cài đặt trong SQLite."""
+"""Installation state stored in SQLite."""
 from __future__ import annotations
 
 import json
@@ -118,7 +118,7 @@ class DB:
             self.conn.executescript(SCHEMA)
             self.conn.commit()
 
-    # --- tiện ích ---
+    # --- helpers ---
     def q(self, sql: str, args: tuple = ()) -> list[sqlite3.Row]:
         with self.lock:
             return self.conn.execute(sql, args).fetchall()

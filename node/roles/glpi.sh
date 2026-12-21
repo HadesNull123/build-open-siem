@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# GLPI (GPLv3): quản lý tài sản CNTT, nhận inventory từ GLPI Agent. Giao diện cổng 8090.
+# GLPI (GPLv3): IT asset management, receives inventory from GLPI Agent. UI on port 8090.
 # shellcheck disable=SC2034
 STEPS=(docker files start)
 D=/opt/siem/glpi
@@ -37,11 +37,11 @@ YAML
 }
 s_start() {
   (cd "$D" && docker compose pull -q && docker compose up -d)
-  wait_http http://127.0.0.1:8090/ 900 || die "GLPI chưa trả lời sau 15 phút"
-  publish_fact glpi_url "http://$(my_ip):8090/ (tài khoản mặc định glpi/glpi: đổi ngay lần đầu đăng nhập)"
+  wait_http http://127.0.0.1:8090/ 900 || die "GLPI did not answer after 15 minutes"
+  publish_fact glpi_url "http://$(my_ip):8090/ (default account glpi/glpi: change it at the first login)"
   kv_put glpi/url "http://$(my_ip):8090"
 }
 role_health() {
-  hc "mọi container GLPI đang chạy" compose_running "$D"
-  hc_http "giao diện GLPI trả lời" http://127.0.0.1:8090/
+  hc "every GLPI container is running" compose_running "$D"
+  hc_http "GLPI UI answers" http://127.0.0.1:8090/
 }

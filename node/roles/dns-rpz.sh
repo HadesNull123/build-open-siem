@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Unbound (BSD) làm DNS phân giải nội bộ có RPZ: chặn tên miền độc hại, ghi log truy vấn cho Wazuh.
-# Danh sách chặn: /etc/unbound/rpz/siem.rpz (cập nhật từ MISP bằng script của bạn hoặc tay).
+# Unbound (BSD) as the internal resolver with RPZ: blocks malicious domains and logs queries for Wazuh.
+# Block list: /etc/unbound/rpz/siem.rpz (update it from MISP with your own script, or by hand).
 # shellcheck disable=SC2034
 STEPS=(install config agent_config)
 s_install() { apt_install unbound; }
@@ -11,7 +11,7 @@ s_config() {
 $TTL 300
 @ IN SOA localhost. root.localhost. 1 3600 600 86400 300
   IN NS localhost.
-; Ví dụ chặn: malicious.example CNAME .
+; Example block: malicious.example CNAME .
 RPZ
   local cidr; cidr="$(plan_opt trusted_cidr)"
   cat >/etc/unbound/unbound.conf.d/siem-rpz.conf <<CONF
@@ -34,7 +34,7 @@ rpz:
   rpz-log-name: "siem-rpz"
 CONF
   unbound-checkconf
-  # systemd-resolved giữ cổng 53 trên Ubuntu: tắt phần lắng nghe của nó
+  # systemd-resolved holds port 53 on Ubuntu: disable its stub listener
   if [[ -f /etc/systemd/resolved.conf ]] && has_systemd; then
     mkdir -p /etc/systemd/resolved.conf.d
     printf '[Resolve]\nDNSStubListener=no\n' >/etc/systemd/resolved.conf.d/siem.conf
@@ -55,5 +55,5 @@ XML
 role_health() {
   hc_svc unbound
   hc_port 53
-  hc "phân giải được tên miền qua Unbound" bash -c 'getent ahosts localhost >/dev/null && unbound-control status >/dev/null 2>&1 || unbound-checkconf >/dev/null'
+  hc "names resolve through Unbound" bash -c 'getent ahosts localhost >/dev/null && unbound-control status >/dev/null 2>&1 || unbound-checkconf >/dev/null'
 }
