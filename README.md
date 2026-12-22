@@ -1,12 +1,14 @@
 # Build Open SIEM
 
-**Deploy a complete open-source SIEM, XDR and SOC stack (Wazuh, Kafka, Suricata, Zeek, MISP, Shuffle, DFIR-IRIS, Velociraptor, Keycloak, OpenBao, Falco, Kyverno and 30+ more) across many servers from one temporary bootstrap server, with CIS hardening, automatic wiring between tools, end-to-end verification and a final deployment report.**
+Tiếng Việt: [README_vi.md](README_vi.md)
+
+**Deploy a complete open-source SIEM, XDR and SOC stack (Wazuh, Kafka, Vector, SeaweedFS, Suricata, Zeek, MISP, Shuffle, DFIR-IRIS, Velociraptor, Keycloak, OpenBao, Falco, Kyverno and 30+ more) on plain VMs, from one temporary bootstrap server: a staged setup wizard, Minimal / Full / Custom packages, every log through a Kafka queue, remote install over SSH, CIS hardening, an optional host firewall, end-to-end verification, a live topology map, a final report, and a safe decommission of the bootstrap server.**
 
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
-![Version](https://img.shields.io/badge/version-0.1.0-informational)
-![Target OS](https://img.shields.io/badge/target-Ubuntu%2022.04%20%7C%2024.04-E95420?logo=ubuntu&logoColor=white)
+![Version](https://img.shields.io/badge/version-0.2.0-informational)
+![Target OS](https://img.shields.io/badge/target-Ubuntu%2022.04%20%7C%2024.04%20%7C%20Debian%2012-E95420?logo=ubuntu&logoColor=white)
 ![Bootstrap](https://img.shields.io/badge/bootstrap-FastAPI%20%2B%20SQLite-009688?logo=fastapi&logoColor=white)
-![Docker](https://img.shields.io/badge/bootstrap-Docker%20one--command-2496ED?logo=docker&logoColor=white)
+![Console](https://img.shields.io/badge/console-Next.js%20%2B%20Tailwind%20%2B%20shadcn%2Fui-000000?logo=nextdotjs&logoColor=white)
 ![Hardening](https://img.shields.io/badge/hardening-CIS%20L1%2FL2-success)
 ![Status](https://img.shields.io/badge/status-beta-orange)
 
@@ -17,56 +19,63 @@
 - [Why](#why)
 - [How it works](#how-it-works)
 - [Features](#features)
+- [Where it runs](#where-it-runs)
 - [Quick start](#quick-start)
+- [The setup wizard](#the-setup-wizard)
+- [Packages: Minimal, Full, Custom](#packages-minimal-full-custom)
+- [You already have some of it (brownfield)](#you-already-have-some-of-it-brownfield)
+- [Installing the nodes](#installing-the-nodes)
+  - [Remote install over SSH](#remote-install-over-ssh)
+  - [Exported scripts](#exported-scripts)
+  - [Host firewall (optional)](#host-firewall-optional)
+- [The log pipeline: everything through a queue](#the-log-pipeline-everything-through-a-queue)
+- [Capacity and sizing](#capacity-and-sizing)
 - [Components and roles](#components-and-roles)
 - [Open-source software used](#open-source-software-used)
 - [Security model](#security-model)
 - [OS hardening (CIS)](#os-hardening-cis)
-- [Log shipping and forwarders](#log-shipping-and-forwarders)
-  - [Choosing the log path](#choosing-the-log-path)
-  - [Optional log sources](#optional-log-sources)
-  - [Retention, capacity and resilience](#retention-capacity-and-resilience)
-  - [Capacity under high log volume](#capacity-under-high-log-volume)
+- [Services that survive restarts](#services-that-survive-restarts)
 - [Integrations and end-to-end verification](#integrations-and-end-to-end-verification)
-- [Exporting install scripts](#exporting-install-scripts)
-- [Version mode: pinned or latest](#version-mode-pinned-or-latest)
-- [Sizing presets](#sizing-presets)
-- [Deployment report and teardown](#deployment-report-and-teardown)
+- [Topology map and report](#topology-map-and-report)
+- [Decommissioning the bootstrap server](#decommissioning-the-bootstrap-server)
+- [The web console](#the-web-console)
 - [What has been tested](#what-has-been-tested)
 - [Comparison with similar projects](#comparison-with-similar-projects)
 - [Screenshots](#screenshots)
 - [Roadmap and known limitations](#roadmap-and-known-limitations)
 - [Contributing, security and license](#contributing-security-and-license)
 
-The full architecture and phased rollout plan this installer implements is in [docs/deployment-plan.md](docs/deployment-plan.md).
+The full architecture, the design decisions and the phased rollout plan are in [docs/deployment-plan.md](docs/deployment-plan.md).
 
 ## Why
 
-Building an open-source security stack is not the hard part. Wiring 20 to 40 tools together across many servers, keeping certificates and passwords consistent, hardening every host, proving that logs actually arrive, and documenting what was built is where projects stall. Build Open SIEM turns that into a repeatable process:
+Building an open-source security stack is not the hard part. Wiring 20 to 40 tools together across many servers, keeping certificates and passwords consistent, hardening every host, proving that logs actually arrive and are never silently dropped, and documenting what was built is where projects stall. Build Open SIEM turns that into a repeatable process:
 
-1. Start a small **bootstrap server** with one command (it runs in Docker and prints a random web login once).
-2. On every target server run **one `curl` command**, enter the install password and pick the role(s) for that machine (for example: this one Kafka, that one Wazuh indexer).
-3. The bootstrap server acts as the **rendezvous point**: it hands out certificates, generated secrets and the addresses of other services, and waits until every node and every integration is verified.
-4. When everything is green it produces a **deployment report**, you export an encrypted handover package, and **delete the bootstrap server**. Nothing in the running system depends on it.
+1. Start a small **bootstrap server** with one command (Docker). It prints a random web login once.
+2. In the **setup wizard**, size the cluster stage by stage: Wazuh core, then the log queue, then high availability, then the modules. Tell it what you already run, and it integrates with it instead of installing it again.
+3. Install every machine **over SSH from the web console**, or with a **downloaded script**, or with one `curl` command on the machine.
+4. The bootstrap server is the **rendezvous point**: it hands out certificates, generated secrets and the addresses of the other services, and waits until every node and every integration is verified.
+5. When everything is green, it writes a **deployment report** with a **topology map**, you take the encrypted **handover package** (and a copy in OpenBao), and you **delete the bootstrap server**. Nothing in the running system depends on it, and new agents keep enrolling.
 
 ## How it works
 
 ```mermaid
 flowchart LR
   subgraph B[Bootstrap server - temporary]
-    API[FastAPI API + web dashboard]
-    DB[(SQLite: state, events<br/>secrets AES-256-GCM)]
+    UI[Web console<br/>Next.js, server rendered]
+    API[FastAPI API]
+    DB[(SQLite: plan, state, events<br/>secrets AES-256-GCM)]
     CA[Internal CA<br/>key encrypted]
   end
-  OP[Operator] -- siemctl init / serve / export --> B
-  OP -- browser: admin or viewer --> API
-  N1[Node: wazuh-indexer] -- 1. curl install.sh pinned TLS --> API
-  N2[Node: wazuh-server] -- 2. register + choose role --> API
-  N3[Node: kafka] -- 3. certs, secrets, peer discovery --> API
-  N4[Node: sensor / any tool] -- 4. step progress + health + integration results --> API
-  N4 -- logs direct --> N2
-  N4 -. or via forwarder .-> V[Vector forwarder] --> N2
-  N2 --> N1
+  OP[Operator] -- browser: wizard, remote install, map --> UI --> API
+  OP -- siemctl --> API
+  API -- SSH: upload installer + one-time password --> N
+  N[Nodes] -- register, certs, secrets, peers, progress, health --> API
+  subgraph Log path
+    S[Log sources] --> F[Vector forwarders] --> K[(Kafka siem-logs)] --> C[Queue consumer on each manager] --> M[Wazuh managers] --> I[(Wazuh indexer)]
+    F -. raw archive .-> O[(SeaweedFS S3<br/>Object Lock)]
+    I -. snapshots .-> O
+  end
 ```
 
 Install flow on each node:
@@ -77,469 +86,481 @@ sequenceDiagram
   participant B as Bootstrap
   N->>B: GET /install.sh (TLS public key pinned)
   N->>B: GET /api/v1/plan (install password)
-  N->>N: choose roles, hardening yes/no, log shipping
+  N->>N: roles, hardening [Y/n], firewall [y/N], log path
   N->>B: POST /register -> node token, role names
   N->>B: GET bundle (lib + role scripts, sha256 checked)
-  loop each role: common, hardening, roles..., hardening-post
-    N->>B: progress per step (live on dashboard)
+  loop each role: common, hardening, roles..., hardening-post, firewall
+    N->>B: progress per step (live in the console)
     N->>B: certs / secrets / peer addresses when needed
     N->>B: health checks + integration checks
   end
-  N->>B: poll cluster state until COMPLETE (re-checks every minute)
-  N->>N: save inventory, drop token -> no further dependency
+  N->>B: poll cluster state until COMPLETE
+  N->>N: save inventory, drop the token: no further dependency
 ```
 
 ## Features
 
-- **One bootstrap, many nodes.** Nodes register, receive a name in the cluster (`indexer-1`, `wazuh-1`, `kafka-2`...), and discover each other through the bootstrap server (Wazuh `config.yml`, Kafka KRaft voters, OpenBao Raft peers, Wazuh manager address for agents, forwarder addresses...).
-- **Interactive or unattended.** Role menu with "registered/planned" counts, or `--role kafka --yes`. Re-running is idempotent: finished steps are skipped, failed ones resume.
-- **Live progress** per node, per role and per step in a web dashboard backed by SQLite, with logs, health checks and TCP port checks run from the bootstrap server.
-- **41 roles** across the 7 phases of the plan (see below), installed natively (apt/tarball) or with Docker Compose. Docker or native is selectable per node where a role supports both.
-- **CIS Ubuntu Benchmark hardening** (Level 1 by default, Level 2 optional) before installing, role-aware firewall rules, Docker-aware profile, Lynis score before/after, full undo script.
-- **One-command bootstrap in Docker**: `sudo ./install-bootstrap.sh` installs Docker if needed, builds the image, initialises the cluster and prints a random admin username and password once. The web UI has a login page; the container runs as a non-root user with a read-only filesystem and no capabilities.
-- **Least privilege**: each service runs as its own system user; configs, certificates and keys are `0600/0640` and owned by that user; the bootstrap UI has an admin account and a read-only viewer account, both with random usernames.
-- **No secrets at rest on the bootstrap server in clear text**: every generated password, key and certificate bundle is encrypted with a passphrase only the operator holds; event logs are scrubbed of secrets.
-- **Tools are wired together, then proven to work**: synthetic test events are pushed through each flow (agent to Wazuh manager to indexer to DFIR-IRIS, MISP IOCs to Wazuh, Falco to Wazuh, Suricata to Wazuh, OpenCanary to Wazuh, Vector to Wazuh, node to Kafka over mTLS, Keycloak SSO to Grafana, Velociraptor clients enrolled...). The install is only "done" when every flow is verified.
-- **Selectable log path**: ship logs to the SIEM or keep them local; send them direct to Wazuh or through a chosen forwarder.
-- **Script export**: one script per tool, one script for a chosen set of tools, or an all-in-one script, from the web UI or CLI.
-- **Sizing presets**: `lab`, `small`, `medium`, `large`, or your own `plan.json`.
-- **Final deployment report** (Markdown + HTML with Mermaid diagrams): nodes, roles, versions, deploy mode, hardening, ports, log flows and integration results. No secrets.
+- **Staged setup wizard** in the web console and in `siemctl design`: core, queue, HA, modules. Each stage is locked in order; unlocking a stage unlocks the later ones. Size presets only pre-fill the counts; every count stays editable.
+- **Packages**: **Minimal** (the smallest complete SIEM), **Full** (every tool), **Custom** (pick each tool). The console and `siemctl tools --package` show the exact tools each package installs, grouped by category, with the machines, vCPU, RAM and disk it needs.
+- **Brownfield**: for each component, "already have it?" Give its address and credentials, test the connection, and get the settings to apply on your side (Kafka topic, user and ACLs; Prometheus scrape jobs; Wazuh queue consumer...).
+- **Every log through a queue.** Sources -> Vector forwarders -> Kafka (RF 3, min ISR 2, 7 days) -> a consumer on each Wazuh manager -> Wazuh, with a rate cap so Wazuh never drops what it cannot analyse. The flows that cannot be queued are listed with the reason.
+- **Remote install over SSH** from the console or `siemctl remote`: host key checked and pinned on first use, credentials in memory only, batches with retry and resume, a confirmation dialog for every install.
+- **CIS hardening on by default** (`[Y/n]`) on every node and on the bootstrap host; per-module application hardening; an **optional nftables allow-list** built from the topology (`[y/N]`), that cannot cut your SSH session.
+- **Production services**: systemd units with restart policies, Docker services with `unless-stopped` and live restore, log rotation, file limits; everything comes back after a crash or a reboot.
+- **Tools are wired together, then proven to work** with synthetic events through every flow. The cluster is `COMPLETE` only when every node and every integration passes.
+- **Topology map** in the console and as a self-contained SVG in the report and the handover package.
+- **Safe decommission**: checks, encrypted handover package, copy of the secrets and CA key to OpenBao, then a wipe that overwrites every file.
+- **New console**: Next.js server rendering, Tailwind CSS, shadcn/ui, responsive, dark and light themes, CSRF protection, strict security headers.
+- **Script export** per tool, per group or all-in-one, with each tool's name, purpose and category written in the script.
+- **Runs anywhere**: plain VMs on any hypervisor or cloud; SeaweedFS is the default object store; no virtual IP and no Kubernetes needed for the SOC tools.
+
+## Where it runs
+
+| Machine | Supported | Notes |
+|---|---|---|
+| Target nodes | **Ubuntu 22.04 LTS, Ubuntu 24.04 LTS, Debian 12**, x86_64, fresh install | Run as root (or a user with sudo for remote install). Other systems are refused unless `--skip-os-check`. Outbound internet or mirrors for packages and images. |
+| Bootstrap server | Any Linux with Docker Engine and Compose v2 (the script installs them on Ubuntu and Debian) | 2 vCPU, 2 GB RAM. Reachable by every node on TCP 8443. Temporary. |
+| Where | VMware, Proxmox, Hyper-V, KVM, bare metal, or any cloud | Nothing depends on a cloud service: no managed load balancer, no virtual IP, no cloud object store. Agents get every manager in their list; forwarders are listed on the devices. |
+| Object storage | SeaweedFS (installed, S3 with Object Lock) by default; any S3 you already have; or an NFS path for snapshots | NFS snapshots work but are **not delete-proof**: the installer warns, because ransomware with root on a node can delete them. |
 
 ## Quick start
-
-### Requirements
-
-| Machine | OS | Notes |
-|---|---|---|
-| Bootstrap server | Any Linux with Docker Engine + Compose v2 (on Ubuntu 22.04/24.04 the script installs them for you) | 1 vCPU, 1 GB RAM is enough. Must be reachable by every node on TCP 8443. Temporary. |
-| Target nodes | Ubuntu 22.04 or 24.04 LTS, fresh install | Run as **root**. Outbound internet (or mirrors) for packages and images. Size per [docs/deployment-plan.md](docs/deployment-plan.md#sizing-and-cost). |
 
 ### 1. Start the bootstrap server (Docker, one command)
 
 ```bash
 git clone https://github.com/HadesNull123/build-open-siem.git
 cd build-open-siem
-sudo ./install-bootstrap.sh --preset small     # or --plan my-plan.json, --url https://10.0.0.5:8443
+sudo ./install-bootstrap.sh --preset small --package minimal     # --url https://10.0.0.5:8443, --no-wizard, --plan my-plan.json
 ```
 
-The script installs Docker and Docker Compose v2 if they are missing, builds the image, initialises the cluster, starts the container and unlocks it. It prints, **once**:
+The script installs Docker and Compose v2 if they are missing, hardens the bootstrap host (asked `[Y/n]`, default yes), builds the image, initialises the cluster, starts the container and unlocks it. It prints, **once**:
 
-- the **web UI** address (`https://<bootstrap>:8443/login`) with a random **admin** username and password and a read-only **viewer** account,
-- the **install password** that operators type on each node (expires after 72 h by default),
-- the **vault passphrase**, which you keep in a password manager: it is needed after a restart (`sudo ./install-bootstrap.sh --unlock`) and to export the handover package,
-- the `curl` command to run on nodes.
+- the **web console** address (`https://<bootstrap>:8443/login`) with a random **admin** username and password, and a read-only **viewer** account,
+- the **install password** typed on the nodes (expires after 72 h by default),
+- the **vault passphrase**: keep it in a password manager. It is needed after a restart (`sudo ./install-bootstrap.sh --unlock`) and for the handover.
 
-The server keeps only hashes of these passwords. The init container is started with `--rm`, so the printed values do not stay in Docker's logs either. Lost a password? `docker exec -it siem-bootstrap siemctl reset-password admin|viewer|install`.
+The server keeps only hashes of these passwords, and the init container is started with `--rm`, so the values do not stay in Docker's logs. Lost one? `docker exec -it siem-bootstrap siemctl reset-password admin|viewer|install`.
 
 <details>
 <summary>Without Docker (Python venv + systemd)</summary>
 
 ```bash
-sudo ./server/setup-bootstrap.sh          # Ubuntu 24.04: creates /opt/build-open-siem venv + siemctl
-sudo siemctl init --preset small          # asks: URL, cluster name, node counts, vault passphrase
+sudo ./server/setup-bootstrap.sh          # creates /opt/build-open-siem venv + siemctl
+sudo siemctl init --preset small --package minimal --wizard
 sudo siemctl serve                        # asks for the vault passphrase; nothing is decrypted without it
 ```
 
 </details>
 
-### 2. Install each node
+### 2. Finish the plan in the wizard
+
+Open the console, then **Setup wizard**: lock each stage, then **Apply**. Nodes cannot register before the plan is applied. Same thing from the command line:
 
 ```bash
-curl -fsS -k --pinnedpubkey 'sha256//<pin printed by init>' https://<bootstrap>:8443/install.sh -o /tmp/siem-install.sh
+docker exec -it siem-bootstrap siemctl design show
+docker exec -it siem-bootstrap siemctl design package full          # or minimal / custom
+docker exec -it siem-bootstrap siemctl design counts wazuh-server=2,kafka=3
+docker exec -it siem-bootstrap siemctl design lock core              # then queue, ha, modules
+docker exec -it siem-bootstrap siemctl design apply
+```
+
+### 3. Install the nodes
+
+From **Install nodes** in the console (over SSH, or download a script), or on each machine:
+
+```bash
+curl -fsS -k --pinnedpubkey 'sha256//<pin shown in the console>' https://<bootstrap>:8443/install.sh -o /tmp/siem-install.sh
 sudo bash /tmp/siem-install.sh
 ```
 
 `-k` only skips the CA name check for this first download; `--pinnedpubkey` still refuses any server whose public key does not match, and the script then verifies the CA by SHA-256 before anything else.
 
-Unattended example:
+### 4. Watch, verify, hand over, delete
+
+Follow progress on **Overview** and **Topology map**. When the cluster is `COMPLETE`, open **Decommission**: download the handover package, copy the secrets to OpenBao, then wipe. Then `sudo ./install-bootstrap.sh --uninstall` removes the container, the volume and the image.
+
+## The setup wizard
+
+The wizard enforces an order, so the configuration of every later tool is known when it is generated, and stays flexible inside each stage:
+
+| Stage | What you decide | Locked when |
+|---|---|---|
+| 1. **Wazuh core** | Indexers, managers, dashboards; or "I already have Wazuh" | The counts are valid (1 or at least 3 indexers, at least 1 manager and 1 dashboard) |
+| 2. **Log queue and archive** | Kafka brokers, Vector forwarders, SeaweedFS nodes; or your existing Kafka and S3 | Kafka has 1 (lab) or 3 or more brokers; the archive has a place |
+| 3. **High availability** | Every remaining single point of failure: add a machine in an earlier stage, or accept it explicitly | Each one is fixed or accepted |
+| 4. **Modules** | Package (Minimal, Full, Custom), the count of each tool, host-side tools (agent, Sysmon, ClamAV/YARA, GLPI agent, cloud modules) | Required tools are present (added for you) |
+
+- Stages lock in order. **Unlocking a stage unlocks every later stage**, because they depend on it.
+- **Presets** (`lab`, `small`, `medium`, `large`) only pre-fill the counts. Change any count; the estimate updates.
+- **Dependencies** are resolved: picking Shuffle, IRIS or MISP brings what they need; the console says why each tool was added. Tools that work better together are suggested, not forced.
+- The plan is written when you **Apply**. Until then no node can register.
+
+## Packages: Minimal, Full, Custom
+
+`siemctl tools --package minimal` (or `full`) and the **Tools** page list every tool by category with what the current plan does with it.
+
+**Minimal: the smallest complete SIEM.** Every log is collected, queued, analysed, stored, archived write-once, and the SIEM itself is monitored.
+
+| Category | Tool | Why it is in Minimal |
+|---|---|---|
+| Core SIEM | Wazuh indexer (OpenSearch) | Stores the alerts and events; without it nothing can be searched |
+| Core SIEM | Wazuh manager | The detection engine: decoders, rules, agent enrollment |
+| Core SIEM | Wazuh dashboard | The console analysts work in |
+| Log pipeline and queue | Apache Kafka | Holds every log for 7 days, so a burst or a manager outage never drops data |
+| Log pipeline and queue | Vector forwarder | Receives syslog and HTTP logs and writes them to the queue |
+| Log pipeline and queue | SeaweedFS object storage | Keeps the raw log archive (Object Lock) and the indexer snapshots for recovery |
+| Monitoring of the SIEM | Prometheus + Grafana | Alerts when the queue backs up, a log source goes silent, a disk fills or a node is down |
+| On your hosts | Wazuh agent | File integrity, configuration checks, inventory and active response on every host |
+
+**Full: every tool** in every category: network sensors (Suricata + Zeek), DNS RPZ, mail security, endpoint and DFIR (Velociraptor, Sysmon, ClamAV + YARA), threat intelligence (MISP), SOAR and cases (Shuffle, DFIR-IRIS), vulnerability and AppSec (Greenbone, Prowler, Harbor, Dependency-Track, Semgrep, ZAP, Nuclei, DefectDojo), identity and secrets (Keycloak, OpenBao, Warpgate, Vaultwarden), deception (OpenCanary, Canarytokens), purple team (Caldera, ATT&CK Navigator, Atomic Red Team, GoPhish), assets and GRC (GLPI, NetBox, CISO Assistant, Oxidized), Kubernetes security (Falco, Kyverno, Trivy Operator, Kubescape, Velero).
+
+**Custom**: start from Minimal and add or remove any tool. Tools that need something outside the cluster (a mirrored switch port, a mail server, a Kubernetes cluster, cloud accounts) say so.
+
+Resource estimate per package (from `siemctl design show`; heavy roles get their own VM, the queue roles share VMs on lab and small, light tools are packed on 8 vCPU / 16 GB VMs with no port clash):
+
+| Tier | Minimal: VMs, vCPU, RAM, disk | Full: VMs, vCPU, RAM, disk | Typical scale |
+|---|---|---|---|
+| `lab` | 4 VMs, 10 vCPU, 26 GB, 0.6 TB | 14 VMs, 62 vCPU, 128 GB, 2 TB | Trying it out |
+| `small` | 8 VMs, 36 vCPU, 108 GB, 5.5 TB | 20 VMs, 90 vCPU, 212 GB, 6.9 TB | ~100 VMs, ~25 GB/day |
+| `medium` | 16 VMs, 86 vCPU, 276 GB, 13 TB | 32 VMs, 148 vCPU, 394 GB, 14.7 TB | ~500 VMs, ~100 GB/day |
+| `large` | 29 VMs, 168 vCPU, 888 GB, 36 TB | 52 VMs, 250 vCPU, 1 TB, 38 TB | ~2,000 VMs, ~300 GB/day |
+
+Disk includes 90 days of hot data in the indexer, 7 days in Kafka and the raw archive in SeaweedFS.
+
+## You already have some of it (brownfield)
+
+For each component the wizard asks **"Already have it?"**. If yes, the role is not installed; you give its address and credentials, press **Check connection**, and the console shows the **settings to apply on your side**. Secrets go to the encrypted vault (never to the plan or the report) and are handed to the nodes that need them.
+
+| Component | Stage | What is checked | Settings generated for your side |
+|---|---|---|---|
+| Wazuh (indexer, managers, dashboard) | core | 1514/1515 reachable, API login and version, indexer reachable, certificates against your CA | Install the queue consumer on your managers (`--role wazuh-queue-consumer`), firewall ports, where agents enroll |
+| Kafka (SASL/SCRAM over TLS) | queue | Each broker over TLS, certificate verified by your CA | Topic command (12 partitions, RF 3, min ISR 2), SCRAM user, ACLs naming the forwarders and the managers |
+| S3 object storage (MinIO, SeaweedFS, Ceph RGW, cloud S3) | queue | Archive bucket has Object Lock, snapshot bucket reachable, keys work | Bucket and lock settings |
+| Prometheus (+ Grafana) | modules | Ready endpoint, Grafana health | Scrape jobs and targets for every new node |
+| MISP, DFIR-IRIS, Shuffle, Keycloak, OpenBao | modules | API with the key, ping, webhook host, realm discovery, health and token | What to create on your side (users, clients, mounts) |
+
+Your existing tools appear in purple on the topology map. Example: you already run Wazuh and Prometheus. Answer yes to both, install only the queue, the forwarders and the modules you want, run `--role wazuh-queue-consumer` on your managers, and paste the scrape jobs into your Prometheus.
+
+## Installing the nodes
+
+Three ways, all ending with the same registration, discovery and verification:
+
+| Way | When |
+|---|---|
+| **Remote install over SSH** (console or `siemctl remote`) | You have SSH access to the machines from the bootstrap server |
+| **Exported scripts** (one per tool, per group or all-in-one) | Change-controlled environments; you run the script yourself |
+| **`curl` on the node** | One-off machines, labs |
+
+Every install, batch, re-run or uninstall asks for confirmation (a dialog in the console; `y/N` in `siemctl`, or `--yes`).
+
+### Remote install over SSH
+
+- **Admin only.** Give IP, port, user, password or private key (with passphrase), sudo password (empty if NOPASSWD) and the roles for each machine.
+- **Host key**: fetched first and shown as a SHA-256 fingerprint; you confirm it (trust on first use) or pass the one you checked out of band (`--trust SHA256:...`). A changed key is refused.
+- **Credentials live only in memory** for the duration of that machine's job, are never written to the database, the logs or the target, and are dropped when the job ends. A re-run asks for them again.
+- On the target: the installer and a **one-time install password** (valid for that machine only) are uploaded over SFTP to a `0700` temporary directory, run with `sudo`, then removed. Nothing is left: no key, no account, no sudoers entry.
+- **Batches** with a concurrency limit, **retry** of the connection (3 attempts), live logs per machine, and **resume** of a failed machine from its last completed step.
+- Every action is in the audit log (who, which machine, which roles, result); the logs are redacted.
 
 ```bash
-sudo SIEM_INSTALL_TOKEN_FILE=/root/siem-token bash /tmp/siem-install.sh \
-  --role wazuh-indexer --yes --harden --cis-level 1 --ship-logs yes --forwarder direct
+siemctl remote install --host 10.0.0.21 --user ubuntu --roles wazuh-indexer --key ~/.ssh/id_ed25519 --key-passphrase
+siemctl remote install --file machines.txt --concurrency 4 --firewall yes --admin-cidr 10.10.0.0/24
+#   machines.txt lines: host[:port] user role1,role2 [key=/path]
+siemctl remote jobs
+siemctl remote log <job-id>
 ```
 
-Useful flags: `--list`, `--role a,b`, `--harden/--no-harden`, `--cis-level 1|2`, `--ssh-key-only`, `--deploy-mode auto|native|docker`, `--ship-logs yes|no`, `--forwarder vector-1|direct`, `--versions pinned|latest`, `--force`, `--no-wait`, `--verbose`.
+### Exported scripts
 
-### 3. Watch, verify, hand over, delete
+From **Install nodes -> Export scripts** or `siemctl export-scripts`. Each script starts with the name, the purpose and the category of every tool it installs, so whoever runs it knows what it does.
 
-Open `https://<bootstrap>:8443/login`, or use the CLI inside the container:
+| Mode | Result |
+|---|---|
+| `single` | One self-contained script per selected tool, packed in a `.tar.gz` |
+| `combined` | One script installing a chosen set of tools on one machine (refused if ports collide) |
+| `all` | One all-in-one script with the full role menu |
+| `--group` | Predefined systems: `wazuh-all-in-one`, `identity-access`, `soar-ir`, `network-sensor`, `threat-intel`, `cloud-posture`, `kubernetes-security`, `asset-grc`, `devsecops`, `vuln-management`, `email-security`, `purple-team`, `monitoring` |
 
 ```bash
-docker exec siem-bootstrap siemctl status          # exit code 0 only when the cluster is COMPLETE
-docker exec -it siem-bootstrap siemctl export --out /var/lib/siem-bootstrap/exports/handover.tar.gz.enc
-docker cp siem-bootstrap:/var/lib/siem-bootstrap/exports ./siem-handover   # encrypted package + plain inventory and report
-sudo ./install-bootstrap.sh --uninstall            # remove the container, its data volume and the image
+siemctl export-scripts --mode combined --roles kafka,log-pipeline --harden yes --firewall yes --admin-cidr 10.10.0.0/24 --out-dir ./scripts
+siemctl export-scripts --mode single --group wazuh-all-in-one --out-dir ./scripts
+siemctl export-scripts --mode single --roles openbao --versions latest --out-dir ./scripts
 ```
 
-Without Docker the same commands are `siemctl status`, `siemctl export`, `siemctl report --out-dir ./report` and `siemctl wipe`.
+Useful node flags: `--list`, `--role a,b`, `--harden/--no-harden`, `--cis-level 1|2`, `--firewall/--no-firewall`, `--admin-cidr`, `--ssh-key-only`, `--deploy-mode auto|native|docker`, `--ship-logs yes|no`, `--forwarder auto|vector-N|direct`, `--versions pinned|latest`, `--sources a,b`, `--force`, `--no-wait`, `--skip-os-check`, `--verbose`.
+
+**Version mode**: `pinned` (default) installs the versions in [`node/versions.env`](node/versions.env) that this release was tested with. `latest` installs the newest stable release of each component at install time (never a pre-release); it is untested, the console warns, and the report lists the exact versions used. Wazuh stays on the 4.14 branch.
+
+### Host firewall (optional)
+
+Asked at install time, **off by default** (`[y/N]`, `--firewall`). It is its own nftables table (`inet siem_fw`), next to UFW and Docker's rules, built from the topology:
+
+| Port class | Allowed from |
+|---|---|
+| Cluster ports (indexer, Kafka, OpenBao, S3, metrics, Wazuh cluster) | Only the cluster's machines |
+| Intake ports (agents 1514/1515, syslog 6514/5514, HTTP 8088, DNS, honeypots) | The log-source network (`trusted_cidr`) and the cluster |
+| Admin ports (web UIs, SSH) | The admin network given with `--admin-cidr`, and the cluster |
+
+It **cannot cut your SSH session**: established connections are always accepted, the SSH port in use is always allowed from the admin network, the rules are checked before they are loaded, and a rollback timer (`SIEM_FW_ROLLBACK_SECS`, default 180 s) removes them unless the bootstrap server can still reach the node. Ports that Docker publishes are filtered on their original destination port, so Docker keeps working. The rules come back at boot (`siem-firewall.service`); `siem-firewall-off` removes them. Another health check reports any listening port that the plan does not expect.
+
+## The log pipeline: everything through a queue
+
+```
+log sources ──TLS──> Vector forwarders ──mTLS──> Kafka siem-logs ──mTLS──> queue consumer on each manager ──> spool file ──> Wazuh logcollector (rate cap) ──> analysisd ──> indexer
+ (syslog 6514/5514,     (disk buffer,               (RF 3, min ISR 2,          (Vector, consumer group,          (daily file,      (max_lines per 2 s,
+  HTTP 8088, rsyslog     backup forwarder           12 partitions, 7 days,      acknowledged only after           kept 3 days)       queue 220,000)
+  on every node)         per source)                ACLs per client)            the line is on disk)
+```
+
+- **Every source that can be queued is queued**, in every tier, `lab` included. On each Wazuh manager a Vector consumer (group `siem-managers`) reads the topic and writes a daily spool file; Wazuh's logcollector reads that file at a capped rate (`manager_max_eps`, default 4,500 events/s per manager). When logs arrive faster than Wazuh can analyse them, they wait in the spool and in Kafka instead of being dropped by Wazuh. With 3 or more managers, the master (`wazuh-1`) does not consume, so it stays free for the API, enrollment and the cloud modules.
+- **Each log source gets a backup forwarder**: rsyslog on the nodes fails over to the next forwarder and keeps a disk queue; devices are given two forwarder addresses. No virtual IP.
+- **Alerts**: queue lag above `queue_lag_alert_events` (default 1,000,000), a log source silent for too long, a forwarder or consumer down, a disk filling, analysis drops on a manager.
+- **Archive**: forwarders also write every raw event to SeaweedFS (or your S3) in a bucket with **Object Lock** (`archive_lock_days`, default 90, write once). The indexers snapshot daily to a versioned bucket.
+
+Flows that **cannot** go through the queue, and why:
+
+| Flow | Path | Why it is not queued | What protects it instead |
+|---|---|---|---|
+| Wazuh agent: file integrity, configuration assessment (SCA), inventory, active response, enrollment | Agent -> managers (1514/1515) | Wazuh's own protocol between agent and manager; these are state syncs and commands, not log lines | The agent's local queue (50,000 events), the list of every manager, Wazuh's encryption |
+| Cloud modules (AWS, Azure, GCP, Microsoft 365, MS Graph, GitHub) | Pulled by modules on `wazuh-1` | The manager pulls from the cloud API at its own pace; the cloud side already stores the logs (S3, Pub/Sub, Log Analytics) | The cloud's own retention; the module resumes from its last position |
+
+Log lines on the hosts (syslog, application logs, Suricata, Zeek, ClamAV/YARA, OpenCanary...) are sent by rsyslog through the forwarders and the queue, not by the agent, so they are not sent twice.
+
+## Capacity and sizing
+
+Measured in the sandbox (official Wazuh 4.14.12 image, Kafka 4.4.0, Vector 0.51.1, 4 vCPU shared by the whole rig; every event is an sshd line that raises an alert, the heaviest case). Source: `tests/pipeline-rig.sh`, `tests/pipeline-load-test.sh`.
+
+| Offered rate, 30 s | Delivered | Drain after the send | Dropped by Wazuh |
+|---|---|---|---|
+| 1,000 events/s | 30,000 / 30,000 | ~10 s | 0 |
+| 3,000 events/s | 90,000 / 90,000 | ~10 s | 0 |
+| 6,000 events/s | 180,000 / 180,000 | ~11 s | 0 |
+| 9,000 events/s (cap 3,000 per manager) | 270,000 / 270,000 | 12 s | 0 |
+
+Two findings shaped the defaults:
+
+- **Wazuh drops silently when it is fed faster than it can analyse.** With the per-manager cap set too high (5,000 events/s for two managers sharing 4 vCPU), offered rates of 9,000 events/s and more made analysisd drop about 20 % of events while Kafka showed no lag. With the cap at what the manager sustains, the same load arrived complete: the excess waited in the spool. So the cap must be about 70 % of the measured ceiling of one manager. A dedicated 4 vCPU manager analyses about 6,500 events/s (measured earlier), hence the default of **4,500 events/s per manager**. The health check "analysis engine drops under 0.1 %" turns red if a manager is too small.
+- **logcollector's default queue (1,024 lines) drops lines** at a few thousand events/s, and a spool file created after logcollector started was skipped from its beginning. The installer sets `logcollector.queue_size=220000` and `only-future-events no`, and checks the drop counters.
+
+Failure tests (same rig):
+
+| Test | Result |
+|---|---|
+| A manager and its consumer killed for 60 s during a 60,000-event drain | 60,000 / 60,000 delivered, the rest in 4 s after the restart; 0 drops |
+| A Kafka broker killed while sending 60,000 events | 60,000 / 60,000 delivered with the broker still down (min ISR 2 of RF 3); the broker rejoined the in-sync replicas |
+| A forwarder killed while receiving | Every event it had accepted was delivered (disk buffer + acknowledgements); the test sender has no failover, real nodes switch to the backup forwarder |
+| Clients without a certificate, or with one from another CA, on 6514 and on Kafka | All refused; nothing reached a manager (7/7 checks) |
+
+What to plan for (average 300 bytes per event, peaks about 3 times the average):
+
+| Preset | Daily volume | Average rate | Managers | Verdict |
+|---|---|---|---|---|
+| `small` | ~25 GB | ~1,000/s | 1 x 4,500/s | Fits, peaks included |
+| `medium` | ~100 GB | ~3,900/s | 2 x 4,500/s | Fits; long peaks wait in Kafka |
+| `large` | ~300 GB | ~11,600/s | **6** x 4,500/s (27,000/s) | Fits the average with headroom; sustained peaks wait in Kafka (7 days) |
+
+Note: logs that a manager's consumer has already written to that manager's spool wait there if the manager stops, and are delivered when it comes back (as in the test). If a manager's disk is lost for good, the part of its spool not yet read is lost; it is small when the cluster is not backlogged. The raw archive in S3 keeps a copy of every event.
+
+| Preset | Indexers | Managers | Dashboards | Kafka | Forwarders | Object store | Sensors | Canaries |
+|---|---|---|---|---|---|---|---|---|
+| `lab` | 1 | 1 | 1 | 1 | 1 | - | - | - |
+| `small` | 3 | 1 | 1 | 3 | 2 | 3 | 1 | 3 |
+| `medium` | 5 | 2 | 1 | 3 | 2 | 3 | 2 | 5 |
+| `large` | 9 | 6 | 2 | 5 | 4 | 3 | 4 | 8 |
+
+`small` keeps one Wazuh manager to save a VM; the HA stage lists it as a single point of failure so you either add a second manager or accept it. All counts are editable in the wizard.
 
 ## Components and roles
 
-Roles are grouped by the rollout phases of the [deployment plan](docs/deployment-plan.md). Several roles can share a machine as long as their ports do not collide (the bootstrap server refuses conflicting combinations).
+Roles are grouped by category, as in the console and the exported scripts. Several roles can share a machine as long as their ports do not collide (the server refuses conflicting combinations).
 
-| Phase | Role | What it installs | Mode | Main ports |
-|---|---|---|---|---|
-| 0 | `common` (auto) | chrony time sync, node_exporter, base tools | native | 9100 |
-| 0 | `hardening` (opt-in) | CIS Ubuntu L1/L2 baseline, UFW, auditd, fail2ban | native | - |
-| 0 | `glpi`, `glpi-agent` | GLPI asset management + inventory agent | docker / native | 8090 |
-| 0 | `netbox` | NetBox IPAM and DCIM | docker | 8085 |
-| 0 | `ciso-assistant` | CISO Assistant Community GRC | docker | 8443 |
-| 0 | `keycloak` | Keycloak SSO with MFA realm `siem` | docker | 8443, 9000 |
-| 1 | `wazuh-indexer`, `wazuh-server`, `wazuh-dashboard` | Wazuh 4.14 cluster via the official installation assistant | native | 9200, 1514/1515/55000, 443 |
-| 1 | `wazuh-agent` (auto) | Wazuh agent + extra log sources from other roles | native | - |
-| 1 | `kafka` | Apache Kafka 4.4 KRaft, mutual TLS, topic `siem-logs` | native / docker | 9092, 9093 |
-| 1 | `log-pipeline` | Vector forwarder + local HAProxy (syslog TLS 6514, syslog 5514, HTTP 8088, optional Kafka path, disk buffers, optional S3 archive) | native | 6514, 5514, 8088 |
-| 1 | `cloud-logs` | Wazuh cloud modules on `wazuh-1`: AWS, Azure, GCP, Microsoft 365, MS Graph, GitHub | native | - |
-| 1 | `log-shipper` (auto) | rsyslog over TLS to the chosen forwarder | native | - |
-| 1 | `monitoring` | Prometheus + Grafana (Keycloak SSO) | native | 9090, 3000 |
-| 1 | `dns-rpz` | Unbound resolver with RPZ blocklist and query logs | native | 53 |
-| 1 | `sysmon-linux` | Sysmon for Linux (needs EULA acceptance flag) | native | - |
-| 1 | `malware-scan` | ClamAV + YARA scheduled scans | native | - |
-| 2 | `k8s` | Falco + Falcosidekick, Kyverno + PSS policies (Audit), Trivy Operator, Kubescape, Tetragon (optional), Velero, Wazuh agent DaemonSet | Helm | - |
-| 3 | `sensor` | Suricata (ET Open) + Zeek (JSON logs) | native | - |
-| 3 | `opencanary` | OpenCanary honeypot (FTP, Telnet, HTTP, MySQL) | native | 21, 23, 80, 3306 |
-| 3 | `mail-security` | Rspamd + ClamAV + parsedmarc | native | 11332-11334 |
-| 3 | `canarytokens` | Self-hosted Canarytokens | docker | 80, 53 |
-| 4 | `greenbone` | Greenbone Community Edition (OpenVAS) | docker | 127.0.0.1:9392 |
-| 4 | `prowler` | Prowler daily CIS checks for AWS/Azure/GCP/Kubernetes | native | - |
-| 4 | `openbao` | OpenBao with integrated Raft storage, TLS | native | 8200, 8201 |
-| 4 | `warpgate` | Warpgate privileged access gateway with session recording | native | 8888, 2222 |
-| 4 | `harbor` | Harbor registry with Trivy | docker | 8445, 8880 |
-| 4 | `dependency-track` | OWASP Dependency-Track + Syft | docker | 8081, 8082 |
-| 4 | `appsec-tools` | Semgrep CE, OWASP ZAP, Nuclei (container wrappers) | docker | - |
-| 4 | `defectdojo` | DefectDojo vulnerability management | docker | 8080, 8446 |
-| 4 | `vaultwarden` | Vaultwarden password vault for the team | docker | 8447 |
-| 5 | `misp` | MISP (official misp-docker) + test IOC | docker | 80, 443 |
-| 5 | `shuffle` | Shuffle SOAR | docker | 3001, 3443 |
-| 5 | `dfir-iris` | DFIR-IRIS case management + API key for Wazuh | docker | 443 |
-| 5 | `velociraptor`, `velociraptor-client` (auto) | Velociraptor server; clients pre-installed on every node | native | 8000, 8889 |
-| 5 | (option) | OpenSearch Anomaly Detection plugin in the Wazuh indexer (`opensearch_anomaly_detection`) | native | - |
-| 6 | `purple-team` | MITRE Caldera, ATT&CK Navigator, Atomic Red Team | native + docker | 8890, 4200 |
-| 6 | `gophish` | GoPhish phishing simulation (low maintenance upstream, see note) | native | 127.0.0.1:3333, 8091 |
-| 6 | `oxidized` | Oxidized network device config backup | docker | 8899 |
-| 6 | `hardening-post` (auto) | Tighten file permissions, Lynis score after | native | - |
+| Category | Role | What it installs | Main ports |
+|---|---|---|---|
+| Core SIEM | `wazuh-indexer`, `wazuh-server`, `wazuh-dashboard` | Wazuh 4.14 cluster via the official installation assistant | 9200, 1514/1515/55000, 443 |
+| Core SIEM | `wazuh-agent` (on every host) | Wazuh agent with the manager list and the cluster CA | - |
+| Core SIEM | `wazuh-queue-consumer` | The queue consumer alone, for managers you already run | 9598 |
+| Log pipeline and queue | `kafka` | Apache Kafka 4.4 KRaft, mutual TLS, ACLs, topic `siem-logs` | 9092, 9093 |
+| Log pipeline and queue | `log-pipeline` | Vector forwarder (syslog TLS 6514, syslog 5514, HTTP 8088, disk buffers, S3 archive) | 6514, 5514, 8088 |
+| Log pipeline and queue | `object-store` | SeaweedFS (S3 API, Object Lock), 3 nodes replicated | 8333, 9333, 8380, 8388 |
+| Log pipeline and queue | `log-shipper` (auto) | rsyslog over TLS to the forwarders, with a backup forwarder and a disk queue | - |
+| Cloud log sources | `cloud-logs` | Wazuh modules on `wazuh-1`: AWS, Azure, GCP, Microsoft 365, MS Graph, GitHub | - |
+| Monitoring of the SIEM | `monitoring` | Prometheus (loopback) + Grafana (HTTPS, Keycloak SSO), alert rules for the queue and silent sources | 3000 |
+| Network sensors and DNS | `sensor`, `dns-rpz`, `mail-security` | Suricata + Zeek; Unbound with RPZ; Rspamd + ClamAV + parsedmarc | -, 53, 11332-11334 |
+| Endpoint and DFIR | `velociraptor`, `sysmon-linux`, `malware-scan` | Velociraptor server and clients; Sysmon for Linux; ClamAV + YARA | 8000, 8889 |
+| Threat intelligence | `misp` | MISP (official misp-docker) feeding IOCs to Wazuh | 443 |
+| SOAR and case management | `shuffle`, `dfir-iris` | Shuffle SOAR; DFIR-IRIS with an API key for Wazuh | 3443, 443 |
+| Vulnerability, posture and AppSec | `greenbone`, `prowler`, `harbor`, `dependency-track`, `appsec-tools`, `defectdojo` | OpenVAS; cloud and Kubernetes CIS checks; registry with Trivy; SBOMs; Semgrep, ZAP, Nuclei; findings | 9392 (local), 8445, 8081, 8446 |
+| Identity, access and secrets | `keycloak`, `openbao`, `warpgate`, `vaultwarden` | SSO with MFA; secrets (Raft); privileged access with recording; team vault | 8443, 8200, 8888/2222, 8447 |
+| Deception | `opencanary`, `canarytokens` | Honeypot services; self-hosted canary tokens | 21, 23, 80, 3306 |
+| Exercises and purple team | `purple-team`, `gophish` | Caldera, ATT&CK Navigator, Atomic Red Team; GoPhish | 8890, 4200, 8091 |
+| Asset, configuration and GRC | `glpi`, `glpi-agent`, `netbox`, `ciso-assistant`, `oxidized` | Assets and inventory; IPAM; GRC; network config backup | 8090, 8085, 8899 |
+| Kubernetes security | `k8s` | Falco + Falcosidekick, Kyverno, Trivy Operator, Kubescape, Tetragon (optional), Velero, Wazuh agent DaemonSet, on your existing cluster | - |
+| Always | `common`, `hardening`, `hardening-post`, `firewall` | Time sync, node_exporter, CIS hardening, permission tightening, optional nftables | 9100 |
+
+`siemctl tools` prints this list with a one-line description of each tool.
 
 ## Open-source software used
 
-Every component is open source and actively maintained at the time of writing (December 2026), except where noted. Licences are the upstream project's; Build Open SIEM only downloads and configures them. Check each project's licence terms for your use case (several are AGPL or GPL).
+Every component is open source and actively maintained at the time of writing (December 2026), except where noted. Licences are the upstream project's; Build Open SIEM only downloads and configures them. Several are AGPL or GPL: check their terms for your use.
 
 | Project | Purpose here | License | Upstream |
 |---|---|---|---|
-| Wazuh (manager, indexer, dashboard, agent) | SIEM/XDR core, correlation, FIM, SCA | GPLv2 / Apache-2.0 (indexer, OpenSearch fork) | https://github.com/wazuh/wazuh |
-| OpenSearch Anomaly Detection | ML anomaly detection on indexed logs (optional) | Apache-2.0 | https://github.com/opensearch-project/anomaly-detection |
-| Apache Kafka | Buffer between log sources and SIEM | Apache-2.0 | https://kafka.apache.org |
-| Vector | Log forwarder / aggregator | MPL-2.0 | https://github.com/vectordotdev/vector |
-| rsyslog | Log shipping from nodes to forwarders | GPLv3 / ASL 2.0 | https://www.rsyslog.com |
-| Suricata | Network IDS (ET Open rules) | GPLv2 | https://suricata.io |
-| Zeek | Network protocol logging | BSD-3 | https://zeek.org |
-| Falco + Falcosidekick | Kubernetes runtime detection | Apache-2.0 | https://falco.org |
-| Kyverno + kyverno-policies | Kubernetes admission policies (PSS) | Apache-2.0 | https://kyverno.io |
-| Trivy Operator | In-cluster vulnerability and config scanning | Apache-2.0 | https://github.com/aquasecurity/trivy-operator |
-| Kubescape | Kubernetes posture (NSA/CISA, MITRE, CIS) | Apache-2.0 | https://kubescape.io |
-| Tetragon | eBPF runtime enforcement (optional) | Apache-2.0 | https://tetragon.io |
-| Velero | Kubernetes backup | Apache-2.0 | https://velero.io |
-| Helm | Kubernetes package manager | Apache-2.0 | https://helm.sh |
-| Prowler | Cloud and Kubernetes CIS checks | Apache-2.0 | https://github.com/prowler-cloud/prowler |
-| Greenbone Community Edition (OpenVAS) | Network vulnerability scanning | AGPL-3.0 / GPLv2 | https://greenbone.github.io/docs/ |
-| MISP | Threat intelligence platform | AGPL-3.0 | https://www.misp-project.org |
-| Shuffle | SOAR | AGPL-3.0 | https://shuffler.io |
-| DFIR-IRIS | Incident case management | LGPL-3.0 | https://dfir-iris.org |
-| Velociraptor | Endpoint forensics and hunting | AGPL-3.0 | https://docs.velociraptor.app |
-| Keycloak | SSO and MFA | Apache-2.0 | https://www.keycloak.org |
-| OpenBao | Secrets management (Vault fork) | MPL-2.0 | https://openbao.org |
-| Warpgate | Privileged access gateway | Apache-2.0 | https://github.com/warp-tech/warpgate |
-| OpenCanary | Honeypot | BSD-3 | https://github.com/thinkst/opencanary |
-| Canarytokens | Honeytokens (self-hosted) | GPL-3.0 | https://github.com/thinkst/canarytokens-docker |
-| Prometheus + node_exporter | Metrics for the SIEM itself | Apache-2.0 | https://prometheus.io |
-| Grafana | Dashboards | AGPL-3.0 | https://grafana.com/oss/grafana/ |
-| chrony | Time synchronisation | GPLv2 | https://chrony-project.org |
-| GLPI + GLPI Agent | IT asset management and inventory | GPLv3 / GPLv2 | https://glpi-project.org |
-| NetBox | IPAM and DCIM | Apache-2.0 | https://github.com/netbox-community/netbox |
-| CISO Assistant Community | GRC and compliance | AGPL-3.0 | https://github.com/intuitem/ciso-assistant-community |
-| Unbound | DNS resolver with RPZ | BSD-3 | https://nlnetlabs.nl/projects/unbound/ |
-| Sysmon for Linux | Process, network and file telemetry | MIT (EULA on install) | https://github.com/microsoft/SysmonForLinux |
-| ClamAV | Antivirus engine | GPLv2 | https://www.clamav.net |
-| YARA | Malware pattern matching | BSD-3 | https://virustotal.github.io/yara/ |
-| Rspamd | Mail filtering | Apache-2.0 | https://rspamd.com |
-| parsedmarc | DMARC report parsing | Apache-2.0 | https://github.com/domainaware/parsedmarc |
-| Harbor | Container registry with scanning | Apache-2.0 | https://goharbor.io |
-| OWASP Dependency-Track | SBOM-based component risk | Apache-2.0 | https://dependencytrack.org |
-| Syft | SBOM generation | Apache-2.0 | https://github.com/anchore/syft |
-| Semgrep CE | Static code analysis | LGPL-2.1 | https://github.com/semgrep/semgrep |
-| OWASP ZAP | Dynamic web scanning | Apache-2.0 | https://www.zaproxy.org |
-| Nuclei | Template-based vulnerability scanning | MIT | https://github.com/projectdiscovery/nuclei |
-| DefectDojo | Vulnerability management | BSD-3 | https://github.com/DefectDojo/django-DefectDojo |
-| Vaultwarden | Team password manager | AGPL-3.0 | https://github.com/dani-garcia/vaultwarden |
-| MITRE Caldera | Adversary emulation | Apache-2.0 | https://github.com/mitre/caldera |
-| MITRE ATT&CK Navigator | Coverage mapping | Apache-2.0 | https://github.com/mitre-attack/attack-navigator |
-| Atomic Red Team | Test library of ATT&CK techniques | MIT | https://github.com/redcanaryco/atomic-red-team |
-| GoPhish | Phishing simulation. **Last release 0.12.1 (2022); upstream is in low maintenance.** | MIT | https://github.com/gophish/gophish |
-| Oxidized | Network config backup | Apache-2.0 | https://github.com/ytti/oxidized |
-| Lynis | Hardening audit score | GPLv3 | https://cisofy.com/lynis/ |
-| UFW, auditd, fail2ban, AppArmor, unattended-upgrades | OS hardening | GPL family | Ubuntu archive |
-| Docker Engine + Compose plugin | Runtime for containerised roles | Apache-2.0 | https://docs.docker.com/engine/ |
-| FastAPI, Uvicorn, cryptography, SQLite | Bootstrap server | MIT / BSD / Apache-2.0 / public domain | https://fastapi.tiangolo.com |
+| Wazuh (manager, indexer, dashboard, agent) | SIEM/XDR core | GPLv2 / Apache-2.0 (indexer) | https://github.com/wazuh/wazuh |
+| OpenSearch Anomaly Detection | ML anomaly detection (optional) | Apache-2.0 | https://github.com/opensearch-project/anomaly-detection |
+| Apache Kafka | Log queue in front of Wazuh | Apache-2.0 | https://kafka.apache.org |
+| Vector | Forwarders and queue consumers | MPL-2.0 | https://github.com/vectordotdev/vector |
+| SeaweedFS | S3 object storage with Object Lock | Apache-2.0 | https://github.com/seaweedfs/seaweedfs |
+| rsyslog | Log shipping from the nodes | GPLv3 / ASL 2.0 | https://www.rsyslog.com |
+| nftables | Optional host firewall | GPLv2 | https://netfilter.org/projects/nftables/ |
+| Suricata, Zeek | Network IDS and protocol logs | GPLv2, BSD-3 | https://suricata.io, https://zeek.org |
+| Falco, Kyverno, Trivy Operator, Kubescape, Tetragon, Velero, Helm | Kubernetes security and backup | Apache-2.0 | https://falco.org and the respective projects |
+| Prowler, Greenbone Community Edition | Cloud posture, network vulnerability scanning | Apache-2.0, AGPL-3.0 / GPLv2 | https://github.com/prowler-cloud/prowler, https://greenbone.github.io/docs/ |
+| MISP, Shuffle, DFIR-IRIS, Velociraptor | Threat intel, SOAR, cases, DFIR | AGPL-3.0, AGPL-3.0, LGPL-3.0, AGPL-3.0 | https://www.misp-project.org, https://shuffler.io, https://dfir-iris.org, https://docs.velociraptor.app |
+| Keycloak, OpenBao, Warpgate, Vaultwarden | SSO, secrets, privileged access, team vault | Apache-2.0, MPL-2.0, Apache-2.0, AGPL-3.0 | https://www.keycloak.org, https://openbao.org, https://github.com/warp-tech/warpgate, https://github.com/dani-garcia/vaultwarden |
+| OpenCanary, Canarytokens | Deception | BSD-3, GPL-3.0 | https://github.com/thinkst |
+| Prometheus, node_exporter, Grafana | Monitoring of the SIEM | Apache-2.0, AGPL-3.0 | https://prometheus.io, https://grafana.com/oss/grafana/ |
+| GLPI, NetBox, CISO Assistant, Oxidized | Assets, IPAM, GRC, config backup | GPLv3, Apache-2.0, AGPL-3.0, Apache-2.0 | https://glpi-project.org and the respective projects |
+| Unbound, Sysmon for Linux, ClamAV, YARA, Rspamd, parsedmarc | DNS RPZ, host telemetry, malware, mail | BSD-3, MIT (EULA), GPLv2, BSD-3, Apache-2.0, Apache-2.0 | the respective projects |
+| Harbor, Dependency-Track, Syft, Semgrep CE, OWASP ZAP, Nuclei, DefectDojo | Supply chain and AppSec | Apache-2.0, Apache-2.0, Apache-2.0, LGPL-2.1, Apache-2.0, MIT, BSD-3 | the respective projects |
+| MITRE Caldera, ATT&CK Navigator, Atomic Red Team, GoPhish | Purple team (GoPhish: **last release 2022, low maintenance**) | Apache-2.0, Apache-2.0, MIT, MIT | the respective projects |
+| Lynis, UFW, auditd, fail2ban, AppArmor, unattended-upgrades | OS hardening and audit | GPL family | distribution archive |
+| Docker Engine + Compose | Runtime for containerised roles | Apache-2.0 | https://docs.docker.com/engine/ |
+| FastAPI, Uvicorn, cryptography, paramiko, SQLite | Bootstrap server | MIT / BSD / Apache-2.0 / LGPL / public domain | https://fastapi.tiangolo.com |
+| Next.js, React, Tailwind CSS, shadcn/ui, lucide | Web console | MIT | https://nextjs.org, https://ui.shadcn.com |
 
-Deliberately **not** used: HashiCorp Vault (BSL since 2023, replaced by OpenBao), MinIO community edition (maintenance mode since late 2025), Teleport binaries v16+ (commercial licence for larger companies, replaced by Warpgate), Bitnami images (free images withdrawn in 2025), TheHive 5 (no longer open source).
-
-Versions are pinned in [`node/versions.env`](node/versions.env). Lines marked `VERIFY` could not be confirmed at writing time; the scripts stop with a clear message if a download URL does not exist. See [Version mode](#version-mode-pinned-or-latest) to install the latest stable releases instead.
+Deliberately **not** used: HashiCorp Vault (BSL since 2023, replaced by OpenBao), MinIO community edition (maintenance mode since late 2025, replaced by SeaweedFS), Teleport v16+ (commercial licence for larger companies, replaced by Warpgate), Bitnami images (free images withdrawn in 2025), TheHive 5 (no longer open source).
 
 ## Security model
 
 | Concern | What Build Open SIEM does |
 |---|---|
-| Trust on first use | `install.sh` is fetched with the bootstrap's TLS **public key pinned**; the internal CA is then verified by SHA-256 embedded in the script. |
-| Who may install | A human-friendly **install password** (about 124 bits) stored only as a PBKDF2 hash, with an expiry (`--token-ttl-hours`, default 72) and lockout after repeated failures. |
+| Trust on first use | `install.sh` is fetched with the bootstrap server's TLS **public key pinned**; the internal CA is then verified by SHA-256 embedded in the script. |
+| Who may install | An **install password** (about 124 bits) stored only as a PBKDF2 hash, with an expiry (default 72 h) and lockout after repeated failures. Remote installs use a **one-time password per machine**, held in memory only. |
 | Node identity | Each node gets its own random token (stored as SHA-256) after registration; it is **revoked** when the node finishes. |
-| Secrets at rest on the bootstrap server | Every secret (generated passwords, Wazuh certificate bundle, OpenBao unseal keys, IRIS/MISP API keys) is **AES-256-GCM encrypted** with a key derived (scrypt) from a **vault passphrase that is never written to disk**. The CA key and the bootstrap TLS key are stored as encrypted PKCS#8. |
-| Logs and database | Event messages are **redacted** (known secret values and `password=`/`token:` patterns are replaced by `***`) before they are stored. |
-| Secret distribution | A node can only read secrets for its own roles, plus a short explicit list shared for integrations (e.g. the IRIS API key for the Wazuh manager). Nodes keep a root-only copy of the secrets they use in `/etc/siem-installer/secrets/`. |
-| Dashboard access | Login page over TLS. The admin (full) and viewer (read-only) accounts get **random usernames and passwords** at init, printed once and stored only as PBKDF2 hashes. Sessions live in server memory (cookie `HttpOnly`, `Secure`, `SameSite=Strict`, 8 h); failed logins are rate-limited and logged. HTTP Basic is still accepted for scripts. |
-| Bootstrap container | Runs as an unprivileged user (uid 10001) with a read-only root filesystem, all capabilities dropped and `no-new-privileges`. It starts **locked**: the vault passphrase is handed over with `siemctl unlock` through a 1 MB tmpfs file that the server reads once and deletes, so it never reaches the disk. |
-| Internal traffic | Services use certificates from the internal CA (Kafka mTLS, OpenBao, Keycloak, Vector, rsyslog, Harbor, Vaultwarden). |
-| Agent enrollment | The managers present a certificate from the internal CA on the enrollment port (1515) and require the enrollment password; agents verify that certificate (`server_ca_path`) before sending the password, so a machine pretending to be a manager gets nothing. Tested with the official images: right CA enrolls, wrong CA or missing password is refused. Agent-to-manager traffic then uses Wazuh's own encryption. |
-| Syslog to the managers | Port 514/tcp is plain syslog (Wazuh has no TLS there) and only accepts `trusted_cidr`; forwarders reach it from inside that range, while devices talk TLS to the forwarders. |
-| After install | Nodes store an inventory and drop their token. No service configuration references the bootstrap server. `siemctl export` writes an encrypted handover package and a plain, secret-free inventory and report; `siemctl wipe` overwrites and deletes all bootstrap data. |
-| Least privilege on nodes | Services run as dedicated system users (`kafka`, `openbao`, `vector`, `wazuh`, `caldera`, `gophish`...). `hardening-post` sets configs and keys to `0600/0640` owned by the service user, removes world-writable files and keeps `/etc/siem-installer` at `0700`. Containers run with `no-new-privileges`, dropped capabilities and read-only root filesystems where the image allows it (Kafka in Docker mode). |
+| Secrets at rest on the bootstrap server | Every secret is **AES-256-GCM encrypted** with a key derived (scrypt) from a **vault passphrase that is never written to disk**. The CA key and the TLS key are encrypted PKCS#8. SSH credentials for remote install are never stored. |
+| Logs and database | Event messages are **redacted** before they are stored; the tests check that no password appears in the database or the logs. |
+| Secret distribution | A node can only read the secrets of its own roles, plus a short explicit list shared for integrations. Nodes keep a root-only copy in `/etc/siem-installer/secrets/`. |
+| Web console | TLS, login page, admin and read-only viewer with **random usernames and passwords**; sessions in server memory (`HttpOnly`, `Secure`, `SameSite=Strict`, 8 h); **CSRF double-submit token** on every change; Content-Security-Policy, `X-Frame-Options: SAMEORIGIN`, no third-party script or font. The Next.js server listens on 127.0.0.1 only; FastAPI is the only entry point and serves only the login page to signed-out visitors. |
+| Bootstrap container | Unprivileged user, read-only root filesystem, no capabilities, `no-new-privileges`. Starts **locked**: the vault passphrase is handed over with `siemctl unlock` through a tmpfs file read once and deleted. |
+| Internal traffic | Certificates from the internal CA: Kafka mTLS with per-client ACLs, forwarders (6514 requires a client certificate), consumers, OpenBao, Keycloak, Grafana, SeaweedFS. |
+| Agent enrollment | The managers present a certificate from the internal CA on 1515 and require the enrollment password; agents verify that certificate before sending the password. Tested after the bootstrap server was wiped: right CA and password enroll, a wrong password or another CA is refused. |
+| After install | Nodes keep an inventory and drop their token. No service configuration references the bootstrap server. The decommission hands the secrets over and wipes the server. |
+| Least privilege on nodes | Services run as dedicated system users; `hardening-post` sets configs and keys to `0600/0640` and reports unplanned listening ports. Containers run with `no-new-privileges` and dropped capabilities where the image allows it. |
 
 ## OS hardening (CIS)
 
-When the operator answers yes (or passes `--harden`), the `hardening` role runs **before** any component and `hardening-post` runs **after**. Controls follow the CIS Ubuntu Linux Benchmark sections; section numbers are noted in the log and in `/var/lib/siem-installer/hardening/controls.tsv` (exact control numbers can differ between benchmark versions).
+On by default on every node and on the bootstrap host (`[Y/n]`; `--no-harden` to skip). The `hardening` role runs **before** any component and `hardening-post` runs **after**. Controls follow the CIS Ubuntu Linux Benchmark sections (recorded in `/var/lib/siem-installer/hardening/controls.tsv`).
 
 | CIS section | Control |
 |---|---|
-| 1.1.1 | Disable rarely used filesystem modules (cramfs, freevxfs, hfs, hfsplus, jffs2, udf; usb-storage at Level 2) |
-| 1.2 | Automatic security updates (unattended-upgrades) |
+| 1.1.1 | Disable rarely used filesystem modules (usb-storage at Level 2) |
+| 1.2 | Automatic security updates |
 | 1.3 | AppArmor installed and enforcing |
-| 1.5, 3.3 | Kernel and network sysctl (redirects, source routing, rp_filter, syncookies, ASLR, ptrace scope, core dumps) |
-| 2.x | Remove unneeded services and clients (avahi, cups, rpcbind, telnet, rsh, tftp, ftp...) |
-| 4.x | UFW default deny inbound; SSH always allowed; each role's ports allowed only from the trusted CIDR |
-| 5.1 | SSH: strong ciphers/MACs/KEX, MaxAuthTries 4, idle timeout, banner, no X11, root only with key |
+| 1.5, 3.3 | Kernel and network sysctl |
+| 2.x | Remove unneeded services and clients |
+| 4.x | UFW default deny inbound; SSH always allowed; role ports only from the trusted CIDR |
+| 5.1 | SSH: strong ciphers, MaxAuthTries 4, idle timeout, banner, no X11, root only with a key |
 | 5.4, 7.1 | Password ageing, `umask 027`, account file permissions |
-| 6.2, 6.3 | auditd rules for identity, privilege, time, mounts, deletions, kernel modules (immutable at Level 2) |
+| 6.2, 6.3 | auditd rules (immutable at Level 2) |
 
-**Lock-out protection**: the SSH port in use is always allowed, `sshd -t` must pass before reload (otherwise the change is rolled back), and password login is only disabled with `--ssh-key-only` **and** when an `authorized_keys` file already exists.
+**Lock-out protection**: the SSH port in use is always allowed, `sshd -t` must pass before reload, and password login is only disabled with `--ssh-key-only` when a key already exists. **Docker profile**: CIS Docker Benchmark items and the `DOCKER-USER` chain for published ports. **Undo**: `/usr/local/sbin/siem-hardening-undo`. **Score**: Lynis before and after, shown in the console and the report.
 
-**Docker profile**: nodes running Docker roles skip `ip_forward=0` and the overlay/br_netfilter module restrictions, add CIS Docker Benchmark items (auditd rules for Docker files, `daemon.json` with `icc=false`, `live-restore`, `userland-proxy=false`, log limits) and filter published container ports through the `DOCKER-USER` chain (Docker bypasses UFW). `userns-remap` and a global `no-new-privileges` are recorded as skipped with the reason (they break some upstream images).
+**Per-module application hardening**, for example: Prometheus on loopback only with 30 days retention; Grafana over HTTPS with secure cookies and SSO; indexer memory lock; Kafka ACLs per client and TLS everywhere; Vector requiring client certificates; Keycloak redirect URIs over HTTPS only; services under their own users with tight file modes.
 
-**Undo**: every changed file is backed up; `/usr/local/sbin/siem-hardening-undo` restores them. **Score**: Lynis runs before and after; both scores are shown on the dashboard and in the report.
+## Services that survive restarts
 
-## Log shipping and forwarders
-
-At install time (or baked into an exported script) the operator chooses:
-
-- **Ship logs to the SIEM?** `--ship-logs yes|no` (default yes; `no` keeps logs local).
-- **Path**: `--forwarder direct` (Wazuh agent straight to the Wazuh managers, default) or `--forwarder vector-1` (rsyslog over TLS to that Vector forwarder).
-
-Every role declares the log files it produces (Suricata `eve.json`, Zeek JSON, OpenCanary, Prowler findings, ClamAV/YARA results, Unbound queries, Rspamd...). Those sources follow whichever path the node uses, and the end-to-end check covers both paths.
-
-### Choosing the log path
-
-Every component stays available; the installer only decides whether an intermediary sits in the path, and picks the cheapest path that is still safe as the default. You can override each choice.
-
-| Source | Default path | Why | Alternative |
-|---|---|---|---|
-| Hosts with a Wazuh agent (all nodes, servers, Kubernetes DaemonSet) | Agent -> Wazuh managers directly | The agent already buffers on disk, compresses, encrypts and fails over. Each agent gets every manager in a different order (hash of its hostname), so load spreads evenly and a lost manager is skipped. A broker adds nothing here. | `--forwarder vector-N` |
-| AWS, Azure, Microsoft 365, MS Graph, GitHub (cloud APIs) | Pulled by Wazuh manager modules on `wazuh-1` (`cloud-logs` role) | The cloud side already stores and buffers the logs (S3, Log Analytics, Graph API); the manager reads them at its own pace, so a queue in between is pure cost. | - |
-| GCP logs | Cloud Logging sink -> Pub/Sub (or a bucket) -> Wazuh `gcp-pubsub` / `gcp-bucket` | Pub/Sub is how Google exports logs; it is the buffer. | `gcp-bucket` for cheaper, slower delivery |
-| Google Workspace | Workspace -> Cloud Logging -> Pub/Sub -> `gcp-pubsub` | Workspace audit logs reach Cloud Logging when sharing to GCP is on; this reuses the Pub/Sub path. | - |
-| Network devices, appliances, apps that only speak syslog or HTTP | Vector forwarder (`log-pipeline`) | They cannot run an agent and do not buffer; Vector receives (syslog TLS 6514, plain 5514, HTTP 8088), buffers on disk and forwards. | - |
-| Forwarder -> managers, `small` / `lab` | Vector -> local HAProxy -> managers | Low volume: Vector's disk buffer (default 20 GB, `vector_buffer_gb`) covers a manager restart. | Set `log_path: kafka` and add Kafka |
-| Forwarder -> managers, `medium` / `large` | Vector -> Kafka topic `siem-logs` -> Vector -> HAProxy -> managers | High volume and bursts: Kafka holds 7 days with RF 3 / min ISR 2 across 12 partitions, so a manager or indexer outage loses nothing and logs can be replayed. | Set `log_path: direct` |
-| Existing Kafka topics of yours | Vector `kafka-external` source | Reads your topic as a consumer group, no data copied by hand. | - |
-
-`log_path` in the plan is `auto` (Kafka when the plan has Kafka nodes, otherwise direct), `kafka` or `direct`. Each forwarder runs a local HAProxy on 127.0.0.1:5140 that sends to one manager (chosen by the forwarder's number) with the others as health-checked backups, so no virtual IP or extra load balancer is needed. Vector enforces mutual TLS on 6514 (clients need a certificate from the cluster CA). The HTTP input uses TLS and basic auth (user `siem`, random password kept as the vault-encrypted cluster secret `log-pipeline/http_password`). When S3 archive settings are given, Vector also writes every raw event to S3 (`aws_s3` sink), which is on by default whenever a bucket is configured.
-
-### Optional log sources
-
-Pick sources in the export panel (**Log sources**), with `siemctl export-scripts --sources a,b`, or on the node with `install.sh --sources a,b`. Nothing is enabled unless you choose it.
-
-| Role | Source ids | Wazuh module / Vector input |
-|---|---|---|
-| `cloud-logs` (on `wazuh-1`) | `aws-cloudtrail`, `aws-vpcflow`, `aws-guardduty`, `aws-config`, `aws-waf`, `aws-alb`, `aws-s3-access`, `aws-cloudwatch`, `aws-inspector` | `aws-s3` wodle (buckets and services) |
-| | `azure-log-analytics`, `azure-graph`, `azure-storage` | `azure-logs` wodle |
-| | `gcp-pubsub`, `gcp-bucket` (also Google Workspace via Cloud Logging) | `gcp-pubsub`, `gcp-bucket` |
-| | `office365`, `ms-graph`, `github` | `office365`, `ms-graph`, `github` modules |
-| `log-pipeline` | `syslog-plain`, `http`, `kafka-external` | Vector `syslog` (UDP/TCP 5514), `http_server` (8088, TLS + basic auth), `kafka` |
-
-The `cloud-logs` role writes a template to `/etc/siem-installer/cloud-sources.ini` (mode 0600) with only the chosen sources, stops and asks you to fill in bucket names, tenant ids and credentials, then on `install.sh --role cloud-logs --force` it validates the file, stores credential files under `/var/ossec/wodles/credentials` (0640 root:wazuh) and adds one marked block to `ossec.conf`. Prefer IAM roles / instance profiles over access keys where the cloud allows it. Credentials never go to the bootstrap server. A source shows as **verified** once its first event reaches `alerts.json`, otherwise **manual** with the next step, so a quiet source does not block `COMPLETE`.
-
-Environment variables read on the node (never stored by the bootstrap server except as vault-encrypted cluster secrets where noted):
-
-| Variable | Used by | Purpose |
-|---|---|---|
-| `SIEM_SNAPSHOT_S3_BUCKET`, `_ENDPOINT`, `_KEY`, `_SECRET` | `wazuh-indexer` | Daily indexer snapshots to S3 (shared to the other indexers as an encrypted vault secret). Use a bucket with Object Lock for immutability. |
-| `SIEM_ARCHIVE_S3_BUCKET`, `_ENDPOINT`, `_REGION`, `_KEY`, `_SECRET` | `log-pipeline` | Raw log archive to S3 |
-| `SIEM_EXT_KAFKA_BOOTSTRAP`, `_TOPICS`, `_TLS` | `log-pipeline` | Read from your existing Kafka (mutual TLS with the node certificate unless `_TLS=no`) |
-
-### Retention, capacity and resilience
-
-| Item | Default | Plan option |
-|---|---|---|
-| Alerts and archives in the indexer | Deleted after 90 days by the ISM policy `siem-retention` | `hot_retention_days` |
-| Indexer snapshots | Daily at 01:00 UTC to S3, keep 30 days (at least 3) | `snapshot_retention_days` |
-| Disk alert | Prometheus `DiskUsageHigh` above 75 % for 10 minutes, plus `NodeDown` | `disk_alert_percent` |
-| Vector disk buffer | 20 GB per sink, blocks when full (no silent drop) | `vector_buffer_gb` (20-50 recommended) |
-| Indexer heap | Half the RAM, capped at 31 GB (compressed pointers) | - |
-| Index replicas and shards | 1 replica when there are 2 or more indexers; `max(3, indexers/2)` primary shards for alerts and archives | - |
-| Agent buffer | 50,000 events; 500 events/s, 1,000 on sensor, DNS and mail nodes | `agent_eps` |
-| Forwarder rate cap | 4,000 events/s per manager, shared by the forwarders | `forwarder_max_eps`, `avg_event_bytes` |
-| Kafka | First 3 nodes are controllers + brokers, the rest brokers only (large: 5 nodes = 3 controllers, 2 pure brokers) | - |
-| DFIR-IRIS alerts | Integration configured on every Wazuh manager, not only the master | - |
-
-Accepted trade-offs, documented rather than hidden:
-
-- **`small` has one Wazuh manager.** Agents buffer locally and Vector buffers on disk, so a manager restart loses nothing, but a lost manager stops alerting until it is rebuilt. Set `wazuh-server` to 2 in the plan to remove this single point of failure; agents and forwarders pick up the second manager automatically.
-- **`large` uses 9 general-purpose indexers.** For more than ~300 GB/day, add 3 dedicated cluster-manager nodes and hot/warm tiers by editing the plan and the indexer node roles; this is not automated yet (see the [roadmap](#roadmap-and-known-limitations)).
-- **`trusted_cidr`** is one range per cluster. In segmented networks, set it to the management zone only and let UFW rules for each service be narrowed per zone after install.
-- **Velero** backups of the Kubernetes clusters run when `SIEM_VELERO_BUCKET` (and its URL and keys) are set for the `k8s` role.
-
-### Capacity under high log volume
-
-Measured in the sandbox on 4 vCPU with the official Wazuh 4.14.12 image, with syslog lines that each raise an alert (the heaviest case):
-
-| Load sent to one manager | Analysed | Dropped by Wazuh |
-|---|---|---|
-| 4,000 events/s | 4,000/s | 0 |
-| 8,000 events/s | ~7,150/s | ~10 % |
-| 12,000 events/s | ~6,300/s | ~48 % |
-| 206,000 events/s (no limit) | ~6,000/s | 97 % |
-
-Wazuh's syslog and agent inputs accept data faster than the analysis engine can process it, and **drop the excess without telling the sender**, so Vector's backpressure alone does not protect the logs. Build Open SIEM therefore caps each forwarder with an HAProxy bandwidth limit shared by all its connections: above the cap HAProxy stops reading, the events wait in Vector's disk buffer (or in Kafka) and nothing is lost. In the same test, the capped forwarder kept the manager at about 5,700 events/s with zero drops while four senders pushed as fast as they could.
-
-| Tier | Default rate | Tune with |
-|---|---|---|
-| Wazuh agent | 500 events/s per host, 1,000 on sensor, DNS and mail nodes (Wazuh's maximum), 50,000-event local queue | `agent_eps` |
-| Forwarder -> managers | 4,000 events/s per manager, shared by the forwarders (bytes = events x `avg_event_bytes`, default 300) | `forwarder_max_eps`, `avg_event_bytes` |
-| Wazuh manager | ~6,500 events/s analysed on 4 vCPU (measured); plan 4,000-5,000 per 4 vCPU and more cores for more | add `wazuh-server` nodes |
-| Kafka `siem-logs` | 12 partitions, RF 3, 7 days: holds bursts and outages far above the manager rate | partitions, retention |
-| Indexer | Only alerts are indexed (archives off), spread over `max(3, indexers/2)` primary shards with 1 replica | add `wazuh-indexer` nodes |
-
-What this means for the presets (average 300 bytes per event, peaks about 3 times the average):
-
-| Preset | Daily volume | Average rate | Manager capacity | Verdict |
-|---|---|---|---|---|
-| `small` | ~25 GB | ~1,000/s | 1 x ~4,000-6,500/s | Fits, peaks included |
-| `medium` | ~100 GB | ~3,900/s | 2 x ~4,000-6,500/s | Fits; long peaks wait in Kafka |
-| `large` | ~300 GB | ~11,600/s | 4 x ~4,000-6,500/s | Average fits, peaks queue in Kafka and agent buffers; use 8 vCPU managers or 6 managers for sustained peaks |
-
-The health check "analysis engine drops under 0.1 % of events" on each manager turns red when the managers are too small, and the Prometheus `DiskUsageHigh` alert warns before a buffer fills a disk. Network sensors above 1,000 events/s should ship through a forwarder (`--forwarder vector-N`) instead of the agent, because the agent cannot go faster.
-
-Single points of failure that remain:
-
-- The **bootstrap server** only during installation, by design; the cluster does not need it afterwards.
-- The **Wazuh master** (`wazuh-1`) for new agent enrollment, the Wazuh API and the cloud modules. Workers keep analysing and agents keep sending if it is down.
-- **Falcosidekick** in each Kubernetes cluster sends to the master only.
-- A **forwarder** for the devices that send syslog to its address. Point those devices at two forwarders or put a DNS name or virtual IP in front of them if they must not lose logs during a forwarder outage.
+- systemd units get `Restart=on-failure`, `RestartSec=5s`, start-limit protection and `LimitNOFILE` of at least 65,536; unit files are `0644`.
+- Docker gets log rotation and `live-restore`; every Compose service has a systemd unit and `restart: unless-stopped`.
+- The firewall rules reload at boot. Nodes installed with `--no-wait` get a timer (`siem-finish.timer`) that finalises them when the cluster completes.
+- Tested in a systemd container: `kill -9` of a service and a reboot both bring everything back (10/10 checks).
 
 ## Integrations and end-to-end verification
 
-Configuring tools is not enough; Build Open SIEM injects synthetic, harmless test events and follows them through each flow. Results appear on the dashboard and in the report as **verified**, **failed**, **pending** or **manual** (needs a human step), and the cluster is only `COMPLETE` when nothing is failed or pending.
+Configuring tools is not enough: synthetic, harmless test events are injected and followed through each flow. Results appear as **verified**, **failed**, **pending** or **manual** (needs a human step); the cluster is `COMPLETE` only when nothing is failed or pending.
 
-| Flow | How it is wired | How it is verified |
-|---|---|---|
-| Node -> Wazuh manager -> indexer | Wazuh agent (or rsyslog -> Vector) + custom rule 100900 | A unique `SIEM-E2E-TEST` nonce is logged on the node and must appear in `alerts.json` and in `wazuh-alerts-*` |
-| Wazuh -> DFIR-IRIS | `custom-iris` integration (level >= 10) with an API key generated at install | The same nonce must appear as an IRIS alert |
-| MISP -> Wazuh | Hourly sync of `to_ids` IP attributes to CDB list `misp-ip` + rule 100930 | A seeded TEST-NET-2 IOC must appear in the CDB list |
-| Falco -> Wazuh | Falcosidekick syslog -> custom decoder/rules 100910-100912 | A pod reading `/etc/shadow` must raise a Falco alert in Wazuh |
-| Suricata -> Wazuh | Agent reads `eve.json` | Request to testmynids.org must raise the "id check returned root" alert |
-| OpenCanary -> Wazuh | Agent reads the canary log + rule 100920 | The manager logs into the canary with a nonce user name and expects the alert |
-| Vector -> Wazuh | syslog TLS 6514 -> Wazuh 514/tcp | Nonce sent to Vector must become a Wazuh alert |
-| Node -> Kafka (mTLS) | Peer discovery + node certificates | Produce and read back a nonce from another node |
-| Keycloak -> Grafana SSO | Realm `siem`, OIDC client, Grafana generic OAuth | OIDC discovery works and Grafana offers Keycloak login |
-| Velociraptor clients | Client config distributed, client on every node | Server counts enrolled clients |
-| node_exporter -> Prometheus | Targets from the cluster inventory | Every target `up == 1` |
-| Wazuh -> Shuffle, Keycloak -> Wazuh dashboard/Warpgate/MISP, Trivy/Kubescape -> Wazuh, Canarytokens and parsedmarc alerts | Prepared | Marked **manual** with exact next steps (needs a workflow, a mailbox, a DNS delegation or an upstream OIDC setup) |
-
-## Exporting install scripts
-
-From the dashboard (admin) or `siemctl export-scripts`:
-
-| Mode | Result |
+| Flow | How it is verified |
 |---|---|
-| `single` | One self-contained script per selected tool (`install-kafka.sh`, `install-prowler.sh`...) packed in a `.tar.gz` |
-| `combined` | One script installing a chosen set of tools on one machine (refused if ports collide) |
-| `all` | One all-in-one script with the full role menu |
-| `--group` | Predefined systems: `wazuh-all-in-one`, `identity-access`, `soar-ir`, `network-sensor`, `threat-intel`, `cloud-posture`, `kubernetes-security`, `asset-grc`, `devsecops`, `vuln-management`, `email-security`, `purple-team`, `monitoring` |
+| Node -> forwarder -> Kafka -> manager -> indexer | A unique `SIEM-E2E-TEST` nonce is logged on the node and must appear in `alerts.json` and in `wazuh-alerts-*` |
+| Wazuh -> DFIR-IRIS | The same nonce must appear as an IRIS alert |
+| MISP -> Wazuh | A seeded TEST-NET-2 IOC must appear in the CDB list |
+| Falco -> Wazuh | A pod reading `/etc/shadow` must raise a Falco alert in Wazuh |
+| Suricata -> Wazuh | A request to testmynids.org must raise the IDS alert |
+| OpenCanary -> Wazuh | A login on the canary with a nonce user name raises the alert |
+| Node -> Kafka (mTLS) | Produce and read back a nonce from another node |
+| Archive -> S3 | An object in the archive bucket cannot be deleted before its retention ends |
+| Keycloak -> Grafana SSO, Velociraptor clients, node_exporter -> Prometheus | Discovery works, clients are enrolled, every target is up |
+| Shuffle workflow, OIDC for the Wazuh dashboard, Canarytokens and parsedmarc | Marked **manual** with exact next steps |
 
-Each script embeds only the role scripts it needs, checks it runs as root, asks about hardening and log shipping (or uses the defaults chosen at export: `--harden`, `--cis-level`, `--deploy-mode`, `--ship-logs`, `--forwarder`, `--versions`), and still registers with the bootstrap server for discovery, secrets and verification.
+## Topology map and report
 
-```bash
-siemctl export-scripts --mode combined --roles kafka,prowler --harden yes --cis-level 1 --forwarder direct --out-dir ./scripts
-siemctl export-scripts --mode single --group wazuh-all-in-one --out-dir ./scripts
-siemctl export-scripts --mode all --out-dir ./scripts
-siemctl export-scripts --mode single --roles openbao --versions latest --out-dir ./scripts
-```
+**Topology map** (console and `siemctl map`): sources, intake, queue, detection, storage and consoles in columns, modules below, every flow with its port. Each box shows how many machines are planned, installed and healthy; your existing components are purple. Click a box for its machines and connections.
 
-### Version mode: pinned or latest
+**Deployment report** (Markdown and HTML, no secrets): nodes, OS, roles, deploy mode, hardening and Lynis scores, ports, URLs, versions, health checks, every integration result and the topology map as an inline SVG. It works offline (no CDN, no script) and is in the handover package.
 
-| Mode | What gets installed | When to use it |
-|---|---|---|
-| `pinned` (default) | The versions in [`node/versions.env`](node/versions.env), the ones this release was written and tested against | Production |
-| `latest` | The newest **stable** release of each component, looked up on the node at install time: GitHub "latest release" (never a pre-release or draft), PyPI for pip packages, `downloads.apache.org` for Kafka. Tags containing `rc`, `beta` or `alpha` are refused. | Labs, or to check whether a newer release still works |
+## Decommissioning the bootstrap server
 
-`latest` is **untested**: a new release can change its configuration format and break a step or an integration. The web UI shows a warning when you pick it, the node's dashboard line says `versions: latest (untested)`, and the deployment report lists the exact version of each component that was used. Components whose latest release cannot be looked up keep their pinned version. The resolved versions are saved on the node (`/var/lib/siem-installer/versions-latest.env`), so re-running the installer does not jump to a newer release half way. Wazuh stays on the 4.14 branch in both modes, because Wazuh 5.0 changes the installation layout.
+The bootstrap server is temporary. **Decommission** (console) or `siemctl decommission check|package|openbao|wipe` removes it without leaving a dependency or a hole:
 
-Choose it in the export panel (**Versions**), with `siemctl export-scripts --versions latest`, or on the node with `install.sh --versions latest`.
+1. **Checks**: the cluster is complete; every node is finalised (its token revoked, no runtime call to the server); no remote install is running; no node token is still valid; the package was downloaded; the report exists; the secrets are in OpenBao when OpenBao is in the plan.
+2. **Handover package**: an encrypted archive (AES-256, PBKDF2 600,000 rounds, your passphrase) with every secret, the CA certificate and key, the issued certificates, the inventory, the plan, the event log, the report and the map.
+3. **OpenBao**: the same secrets and the CA key copied to your OpenBao (KV v2 under `<mount>/siem/...`), the cluster's own or an existing one.
+4. **Wipe**: type the cluster name to confirm; every file is overwritten with random data and removed, and the server stops. Then `sudo ./install-bootstrap.sh --uninstall`.
 
-## Sizing presets
+Afterwards, new agents enroll with the enrollment password and the CA from the package (or OpenBao), straight to the managers. Tested: after the wipe, a new agent enrolled and verified the manager with the package's CA; a wrong password and another CA were refused.
 
-| Preset | Indexers | Managers | Kafka | Forwarders | Sensors | Canaries | Typical scale |
-|---|---|---|---|---|---|---|---|
-| `lab` | 1 | 1 | - | - | - | - | Testing on one or three VMs |
-| `small` | 3 | 1 | - | - | 1 | 3 | ~100 VMs, 1 Kubernetes cluster, ~25 GB/day |
-| `medium` | 5 | 2 | 3 | 2 | 2 | 5 | ~500 VMs, 2-3 clusters, ~100 GB/day |
-| `large` | 9 | 4 | 5 | 4 | 4 | 8 | ~2,000 VMs, 300+ GB/day |
+## The web console
 
-Other roles (Keycloak, OpenBao, MISP, Shuffle, IRIS, Velociraptor, Greenbone, Warpgate, monitoring, k8s, Prowler...) are included with 1 to 3 nodes depending on the preset. All counts can be edited during `siemctl init` or with `--plan plan.json`. Hardware sizing and cost estimates are in the [deployment plan](docs/deployment-plan.md#sizing-and-cost).
-
-## Deployment report and teardown
-
-When the bootstrap server marks the cluster `COMPLETE` it writes `reports/deployment-report.md` and `.html`, downloadable from the dashboard. The report lists nodes, OS, roles, deploy mode, hardening level, Lynis scores, open ports, access URLs, upstream tags used, health checks, every integration result and a Mermaid diagram of who talks to whom. It contains no secrets and is also written next to the encrypted handover package by `siemctl export`, so it survives deleting the bootstrap server.
+Next.js (server rendering) with Tailwind CSS and shadcn/ui, built into the bootstrap image and served behind FastAPI. Pages: **Overview**, **Setup wizard**, **Install nodes** (SSH and script export), **Tools**, **Topology map**, **Report**, **Decommission**. Responsive (phone, tablet, desktop), dark and light themes, no external fonts or scripts, live progress without reloading.
 
 ## What has been tested
 
-Tested in a sandbox (Ubuntu 24.04 containers, no systemd, no real hardware), with three nodes against one bootstrap server:
+Sandbox: 4 vCPU, Docker, official upstream images; no real VMs. The test scripts are in [`tests/`](tests/).
 
-- Bootstrap in Docker: `install-bootstrap.sh` end to end (build, init, start, unlock), login page with random usernames, admin/viewer permissions, logout, session cookie flags, container hardening (non-root, read-only, no capabilities), no secrets in Docker logs, the data volume or the database.
-- Bootstrap (venv): `init` with vault passphrase, `serve`, pinned-key download, install-password auth, export in all three modes, report generation, encrypted export, secret-free DB and event log.
-- Real installs: Apache Kafka 4.4 KRaft with mutual TLS (native), Prowler in a virtualenv, CIS hardening role (kernel and firewall parts recorded as skipped inside containers), common role, selftest role; cross-node Kafka produce/consume over mTLS discovered through the bootstrap server.
-- Version mode: one node installed with `--versions latest` (Prowler resolved to the latest PyPI release, 5.55.0 at test time; components whose release page the sandbox could not reach kept their pinned version with a warning), the others pinned; the report shows the versions per node. The stable-tag filter refuses `-rc`, `-beta` and `-alpha` tags.
-- Log path: the Vector configs for the direct, Kafka and external-Kafka paths pass `vector validate` (Vector 0.51.1). A functional run of Vector + HAProxy + the real Kafka node over mutual TLS delivered syslog lines unchanged through topic `siem-logs` (consumer lag 0), refused a client without a certificate, and switched to the backup manager when the first one was stopped. The Kafka role creates `siem-logs` (12 partitions) on a fresh node. The Prometheus alert rules pass `promtool check rules`. The cloud source generator was checked with all 17 sources (well-formed `ossec.conf` block, credential files 0640); registering `cloud-logs` without `wazuh-server` is refused.
-- Wazuh with the official Docker Hub images (`tests/wazuh-images-check.sh`, Wazuh 4.14.12): the `cloud-logs` block for all 17 sources passes `wazuh-modulesd -t` and `wazuh-analysisd -t` (a wrong option is refused); agent enrollment with the cluster CA works and a wrong CA or missing password is refused; the replica and shard templates apply to new alert indices; the `siem-retention` ISM policy attaches to them and its delete action really removes an expired index (1-minute copy); the snapshot management policy is accepted and a snapshot succeeds (file system repository standing in for S3). The agent configuration with the CA check and the 50,000-event buffer passes `wazuh-agentd -t`.
-- Load: a Wazuh manager on 4 vCPU analyses about 6,500 alert-raising events/s and drops the rest without telling the sender; with the generated HAProxy cap in front of it, four senders at full speed caused zero drops (see [Capacity under high log volume](#capacity-under-high-log-volume)).
-- Static checks: `bash -n` and ShellCheck on every script, pyflakes on the Python code.
+| Test | Script | Result |
+|---|---|---|
+| Wizard, packages, dependencies, brownfield, remote-install guards, topology, decommission guards, CSRF, no secrets in the DB | `api-wizard-test.py` | 44/44 pass |
+| Every export mode, group and option: `bash -n`, ShellCheck, placeholders filled, bundle complete, no secrets | `export-matrix-test.py` | 93 exports, 97 scripts, 93/93 pass |
+| Remote install over SSH against a real sshd container: host key pinning, wrong key refused, password and key auth, sudo, batch, retry, resume, nothing left on the target, no credential in DB or logs | `remote-install-test.py` | 21/21 pass |
+| Firewall: rules from the topology, SSH kept, rollback timer, Docker ports, reload at boot, off switch | `firewall-test.sh` | 25/25 pass |
+| Service resilience: `kill -9`, reboot, firewall reload, Compose units | `service-resilience-test.sh` | 10/10 pass |
+| Queue pipeline load ramp and failures (manager, broker, forwarder) | `pipeline-rig.sh`, `pipeline-load-test.sh` | See [Capacity and sizing](#capacity-and-sizing): 0 events lost |
+| Clients without a certificate or with another CA, on 6514 and Kafka | `cert-reject-test.sh` | 7/7 pass |
+| Brownfield checks against real Kafka, Wazuh manager, Prometheus and SeaweedFS S3 (positive and negative cases) | `brownfield-test.py` | 12/12 pass |
+| Decommission: complete cluster, handover, wipe, then a new agent enrolls without the bootstrap server | `decommission-test.py` | 9/9 pass |
+| Wazuh configuration with the official images (cloud modules, agent CA check, ISM retention, snapshots) | `wazuh-images-check.sh` | pass (earlier release) |
+| Static checks: ShellCheck on every script, pyflakes, TypeScript build of the console | - | clean |
 
-Not tested in the sandbox (needs real VMs, systemd, kernel access or hosts blocked by the sandbox): a full Wazuh package install from packages.wazuh.com, the S3 snapshot plugin download (artifacts.opensearch.org), Docker-based roles, Kubernetes, Suricata/Zeek capture, OpenBao, Keycloak, Velociraptor, Warpgate, OpenCanary, monitoring and all the phase 0/3/4/6 extras. Treat them as **beta** and run them in a lab first. Issues and pull requests with lab results are very welcome.
+Not tested in the sandbox (needs real VMs, kernel access or hosts the sandbox blocks): full package installs of every role on real Ubuntu and Debian VMs, Kubernetes, Suricata/Zeek capture, and most phase 3 to 6 tools. Treat them as **beta** and try them in a lab first. Lab results in issues and pull requests are very welcome.
 
 ## Comparison with similar projects
 
 | Project | What it is | Relationship |
 |---|---|---|
-| [Wazuh installation assistant](https://documentation.wazuh.com/current/user-manual/reference/installation-utilities/installation-assistant.html) | Official script to install Wazuh components from a `config.yml` | **Reused**: Build Open SIEM drives it on every Wazuh node and generates the `config.yml` and certificate bundle centrally. |
-| [Security Onion 2.4](https://docs.securityonion.net/en/2.4/release-notes.html) | Full NSM/SOC distribution installed from its own ISO (Oracle Linux 9 base) on the Elastic stack | Great all-in-one appliance; Build Open SIEM instead installs best-of-breed tools on standard Ubuntu servers around Wazuh, with OpenSearch-based storage and many non-NSM tools (IAM, secrets, GRC, DevSecOps, Kubernetes). |
-| [SELKS / Clear NDR Community](https://github.com/StamusNetworks/SELKS) | Suricata-based NDR distribution (GPL-3.0), now rebranded Clear NDR Community | Overlaps only with the `sensor` role; can be used instead of it and forward to Wazuh. |
-| Community "SOC stack" repositories (Wazuh + Shuffle + IRIS/TheHive + MISP in Docker Compose) | Single-host labs and tutorials | Build Open SIEM targets multi-node production layouts, hardening, verification and handover. |
+| [Wazuh installation assistant](https://documentation.wazuh.com/current/user-manual/reference/installation-utilities/installation-assistant.html) | Official script to install Wazuh from a `config.yml` | **Reused**: Build Open SIEM drives it on every Wazuh node and generates the `config.yml` and certificates centrally. |
+| [Security Onion 2.4](https://docs.securityonion.net/en/2.4/release-notes.html) | Full NSM/SOC distribution from its own ISO, on the Elastic stack | Great appliance; Build Open SIEM installs best-of-breed tools on standard Ubuntu/Debian VMs around Wazuh, with a queue, OpenSearch storage and many non-NSM tools. |
+| [SELKS / Clear NDR Community](https://github.com/StamusNetworks/SELKS) | Suricata-based NDR distribution | Overlaps only with the `sensor` role. |
+| Community "SOC stack" repositories | Single-host Docker Compose labs | Build Open SIEM targets multi-node production layouts, queueing, hardening, verification and handover. |
 
 ## Screenshots
 
 | | |
 |---|---|
-| ![Login page](docs/screenshots/00-login.png) Login page (random admin username) | ![Dashboard](docs/screenshots/01-dashboard-complete.png) Cluster complete |
-| ![Nodes](docs/screenshots/02-nodes-health-checks.png) Nodes, roles and health checks | ![Export](docs/screenshots/03-export-scripts-panel.png) Script export (single, combined, all-in-one) |
-| ![Report](docs/screenshots/04-deployment-report.png) Deployment report | ![Viewer](docs/screenshots/05-viewer-readonly.png) Read-only viewer account |
-| ![Kafka node](docs/screenshots/06-terminal-node-kafka.png) Node install: Kafka + CIS hardening | ![Prowler node](docs/screenshots/07-terminal-node-prowler.png) Node install: Prowler via curl one-liner |
-| ![Docker bootstrap](docs/screenshots/08-terminal-docker-bootstrap.png) `install-bootstrap.sh` output (passwords masked in the image) | ![Wrong password](docs/screenshots/00b-login-wrong-password.png) Failed login |
+| ![Overview](docs/screenshots/01-overview.png) Overview: roles, machines, install command, event log | ![Setup wizard](docs/screenshots/02-wizard.png) Setup wizard, stage by stage |
+| ![Tools](docs/screenshots/03-tools-packages.png) Tools by category, with the Minimal package marked | ![Remote install](docs/screenshots/04-remote-install.png) Remote install over SSH |
+| ![Topology map](docs/screenshots/05-topology-map.png) Topology map | ![Decommission](docs/screenshots/07-decommission.png) Decommission checks |
+| ![Report](docs/screenshots/06-report.png) Deployment report | ![Dark theme](docs/screenshots/08-overview-dark.png) Dark theme |
+| ![Mobile](docs/screenshots/10-mobile-overview.png) Phone | ![Login](docs/screenshots/00-login.png) Login |
+| ![Kafka node](docs/screenshots/terminal-node-kafka.png) Node install in a terminal | ![Docker bootstrap](docs/screenshots/terminal-docker-bootstrap.png) `install-bootstrap.sh` output (passwords masked) |
 
-A sample deployment report generated by the test run is in [docs/sample-report/](docs/sample-report/deployment-report.md).
+A sample deployment report is in [docs/sample-report/](docs/sample-report/deployment-report.md).
 
 ## Roadmap and known limitations
 
-- Wazuh 5.0 support (released 15 December 2026; new installer paths, no Filebeat). This release targets the maintained 4.14 branch.
+- Wazuh 5.0 support (new installer paths, no Filebeat). This release targets the maintained 4.14 branch.
 - RHEL/Rocky support; air-gapped mirrors.
-- Automatic Shuffle workflow creation, OIDC for Wazuh dashboard, Warpgate and MISP.
-- Real-host CI (Vagrant or cloud) for every role.
-- Dedicated cluster-manager indexer nodes and hot/warm tiers for the `large` preset.
+- Real-VM CI (Vagrant or cloud) for every role.
+- Dedicated cluster-manager indexer nodes and hot/warm tiers for `large`.
+- Automatic Shuffle workflow creation; OIDC for the Wazuh dashboard, Warpgate and MISP.
 - GoPhish is included for completeness but its upstream has not released since 2022.
 
 ## Contributing, security and license
@@ -547,6 +568,6 @@ A sample deployment report generated by the test run is in [docs/sample-report/]
 - Contributions: see [CONTRIBUTING.md](CONTRIBUTING.md) and the [Code of Conduct](CODE_OF_CONDUCT.md).
 - Vulnerabilities: please follow [SECURITY.md](SECURITY.md); do not open public issues for them.
 - Changes: [CHANGELOG.md](CHANGELOG.md).
-- License: [Apache-2.0](LICENSE). Chosen because it is a permissive OSI licence with an explicit patent grant, compatible with the Apache/MIT/BSD/MPL projects this installer configures, and it lets companies adopt and extend the installer internally. The installer does not include or modify the code of the tools it installs; each keeps its own licence.
+- License: [Apache-2.0](LICENSE). The installer does not include or modify the code of the tools it installs; each keeps its own licence.
 
-**Keywords**: open source SIEM, SOC automation, Wazuh cluster installer, XDR, threat detection, incident response, DFIR, threat intelligence, Kafka, Suricata, Zeek, Falco, Kubernetes security, CIS benchmark hardening, DevSecOps, security orchestration, homelab to production.
+**Keywords**: open source SIEM, SOC automation, Wazuh cluster installer, Kafka log queue, XDR, threat detection, incident response, DFIR, threat intelligence, Suricata, Zeek, Falco, Kubernetes security, CIS benchmark hardening, DevSecOps, remote install, homelab to production.

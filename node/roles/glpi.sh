@@ -36,7 +36,7 @@ volumes: {db: {}, glpi: {}}
 YAML
 }
 s_start() {
-  (cd "$D" && docker compose pull -q && docker compose up -d)
+  compose_service glpi "$D"
   wait_http http://127.0.0.1:8090/ 900 || die "GLPI did not answer after 15 minutes"
   publish_fact glpi_url "http://$(my_ip):8090/ (default account glpi/glpi: change it at the first login)"
   kv_put glpi/url "http://$(my_ip):8090"

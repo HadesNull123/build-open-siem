@@ -60,7 +60,7 @@ YAML
 }
 
 s_start() {
-  (cd "$D" && docker compose pull -q && docker compose up -d)
+  compose_service keycloak "$D"
   wait_http https://127.0.0.1:9000/health/ready 600 -k || die "Keycloak not ready after 10 minutes"
   publish_fact keycloak_url "https://$(my_ip):8443/admin (user admin, secrets/keycloak/admin_password)"
 }
@@ -88,8 +88,8 @@ s_realm() {
     sec="$(need_secret keycloak/grafana_client_secret 40 alnum)"
     code="$(kc_api POST /realms/siem/clients "$(python3 -c 'import json,sys
 print(json.dumps({"clientId":"grafana","enabled":True,"protocol":"openid-connect","publicClient":False,
- "secret":sys.argv[2],"redirectUris":[f"http://{sys.argv[1]}:3000/login/generic_oauth"],
- "webOrigins":[f"http://{sys.argv[1]}:3000"],"standardFlowEnabled":True,"directAccessGrantsEnabled":False}))' "$mon" "$sec")")"
+ "secret":sys.argv[2],"redirectUris":[f"https://{sys.argv[1]}:3000/login/generic_oauth"],
+ "webOrigins":[f"https://{sys.argv[1]}:3000"],"standardFlowEnabled":True,"directAccessGrantsEnabled":False}))' "$mon" "$sec")")"
     [[ "$code" == 201 || "$code" == 409 ]] || die "Could not create the grafana client (HTTP $code)"
   fi
   kv_put keycloak/realm_ready "https://$(my_ip):8443/realms/siem"

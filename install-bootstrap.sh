@@ -13,7 +13,9 @@
 #   --url URL          address the nodes use to reach the server (default https://<main IP>:<port>)
 #   --port N           HTTPS port on this machine (default 8443)
 #   --name NAME        cluster name (default siem)
-#   --preset P         lab | small | medium | large (default small)
+#   --preset P         size tier lab | small | medium | large (default small): pre-fills the machine counts
+#   --package P        minimal | full | custom (default minimal): the tools pre-selected in the wizard
+#   --no-wizard        apply the preset and package at once instead of finishing the plan in the setup wizard
 #   --plan FILE        your own cluster plan (plan.json) instead of --preset
 #   --admin-user U     choose the admin username (random by default)
 #   --test-mode        enable the selftest role to try the install flow
@@ -22,10 +24,12 @@
 #   --reinit           delete the existing data and initialise again from scratch
 #   --unlock           only unlock the running container (after a reboot)
 #   --uninstall        stop the container, delete the data volume and the image (after the handover export)
+#   --no-harden        skip the baseline hardening of this machine (on by default; asked [Y/n] when interactive)
+#   --harden           harden without asking
 set -Eeuo pipefail
 umask 077
 
-PORT=8443 URL="" NAME="siem" PRESET="small" PLAN="" ADMIN_USER="" TEST_MODE=0 REINIT=0 ACTION=install
+PORT=8443 URL="" NAME="siem" PRESET="small" PACKAGE="minimal" WIZARD=1 PLAN="" ADMIN_USER="" TEST_MODE=0 REINIT=0 ACTION=install HARDEN=ask
 SRC="" REPO="${SIEM_REPO:-https://github.com/HadesNull123/build-open-siem.git}" REF="${SIEM_REF:-main}"
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -34,6 +38,8 @@ while [[ $# -gt 0 ]]; do
     --name) NAME="$2"; shift 2 ;;
     --preset) PRESET="$2"; shift 2 ;;
     --plan) PLAN="$2"; shift 2 ;;
+    --package) PACKAGE="$2"; shift 2 ;;
+    --no-wizard) WIZARD=0; shift ;;
     --admin-user) ADMIN_USER="$2"; shift 2 ;;
     --test-mode) TEST_MODE=1; shift ;;
     --src) SRC="$2"; shift 2 ;;
@@ -42,7 +48,9 @@ while [[ $# -gt 0 ]]; do
     --reinit) REINIT=1; shift ;;
     --unlock) ACTION=unlock; shift ;;
     --uninstall) ACTION=uninstall; shift ;;
-    -h|--help) sed -n '2,26p' "$0"; exit 0 ;;
+    --harden) HARDEN=yes; shift ;;
+    --no-harden) HARDEN=no; shift ;;
+    -h|--help) sed -n '2,30p' "$0"; exit 0 ;;
     *) echo "Invalid option: $1" >&2; exit 2 ;;
   esac
 done
@@ -51,6 +59,7 @@ say() { printf '\033[1;34m==>\033[0m %s\n' "$*"; }
 die() { printf '\033[1;31mError:\033[0m %s\n' "$*" >&2; exit 1; }
 [[ "$(id -u)" == 0 ]] || die "Run as root (sudo)"
 [[ "$PRESET" =~ ^(lab|small|medium|large)$ ]] || die "--preset must be lab, small, medium or large"
+[[ "$PACKAGE" =~ ^(minimal|full|custom)$ ]] || die "--package must be minimal, full or custom"
 [[ "$PORT" =~ ^[0-9]+$ ]] || die "--port must be a number"
 if [[ -n "$PLAN" ]]; then [[ -r "$PLAN" ]] || die "Cannot read $PLAN"; PLAN="$(realpath "$PLAN")"; fi
 
@@ -124,6 +133,7 @@ case "$ACTION" in
     exit 0 ;;
   uninstall)
     find_src
+
     read -r -p "Delete the bootstrap container, its data volume and its image? Type 'delete' to confirm: " ok
     [[ "$ok" == delete ]] || die "Cancelled"
     dc down -v --rmi local
@@ -132,7 +142,18 @@ case "$ACTION" in
 esac
 
 install_docker
+
 find_src
+
+# Baseline hardening of this machine, on by default
+if [[ "$HARDEN" == ask ]]; then
+  HARDEN=yes
+  if [[ -r /dev/tty && -t 0 ]]; then
+    read -r -p "Harden this machine (sysctl, SSH, UFW, audit, automatic updates, Docker daemon)? [Y/n] " a </dev/tty || a=""
+    [[ "$a" =~ ^[nN] ]] && HARDEN=no
+  fi
+fi
+if [[ "$HARDEN" == yes ]]; then bash "$SRC/server/harden-host.sh" "$PORT"; else say "Skipping host hardening (--no-harden)"; fi
 say "Building the bootstrap server image"
 dc build -q bootstrap
 
@@ -160,7 +181,8 @@ run_args=(--rm -T)
 if [[ -n "$PLAN" ]]; then
   init_args+=(--plan /run/plan.json); run_args+=(-v "$PLAN:/run/plan.json:ro")
 else
-  init_args+=(--preset "$PRESET")
+  init_args+=(--preset "$PRESET" --package "$PACKAGE")
+  [[ "$WIZARD" == 1 ]] && init_args+=(--wizard)
 fi
 [[ -n "$ADMIN_USER" ]] && init_args+=(--admin-user "$ADMIN_USER")
 [[ "$TEST_MODE" == 1 ]] && init_args+=(--test-mode)

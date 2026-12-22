@@ -9,7 +9,7 @@ gc() { (cd "$D" && docker compose -f compose.yaml -p "$P" "$@"); }
 
 s_docker() { install_docker; }
 s_fetch() { mkdir -p "$D"; download "$GREENBONE_COMPOSE_URL" "$D/compose.yaml"; }
-s_start() { gc pull -q; gc up -d; }
+s_start() { compose_service greenbone "$D" "$P"; }
 s_password() {
   local i
   for i in $(seq 1 60); do gc exec -T -u gvmd gvmd gvmd --get-users >/dev/null 2>&1 && break; sleep 10; done

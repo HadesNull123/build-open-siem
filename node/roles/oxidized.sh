@@ -31,7 +31,7 @@ services:
 YAML
 }
 s_start() {
-  (cd "$D" && docker compose pull -q && docker compose up -d)
+  compose_service oxidized "$D"
   wait_port 8899 300 || die "Oxidized did not open its port"
   publish_fact oxidized "http://$(my_ip):8899/nodes (add devices to router.db)"
   agent_dropin oxidized <<'XML'

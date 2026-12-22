@@ -2,7 +2,7 @@
 # Post-install hardening: tighten permissions of each component's configuration, certificates and secrets (every service
 # runs as its own system user and only that user can read its files), check for world-writable files, re-run Lynis.
 # shellcheck disable=SC2034
-STEPS=(permissions world_writable lynis_after)
+STEPS=(permissions world_writable exposure lynis_after)
 HB="$SIEM_STATE/hardening"
 
 perm() { # perm MODE OWNER PATH... (paths that do not exist are skipped)
@@ -41,6 +41,21 @@ s_world_writable() {
   if [[ -n "$ww" ]]; then
     echo "$ww" | xargs -r chmod o-w
     report warn "Removed world write permission (o-w) from: $(echo "$ww" | tr '\n' ' ')"
+  fi
+}
+
+# Exposure check: every TCP port that listens on a non-loopback address should belong to a planned role
+# (or SSH, node_exporter, the Vector metrics). Anything else is reported, so an unused service is noticed.
+s_exposure() {
+  local allowed extra
+  allowed=" 22 9100 9598 $(json_get "$SIEM_ETC/node.json" "' '.join(str(x) for x in d.get('open_ports',[]))") $(sshd -T 2>/dev/null | awk '$1=="port"{print $2}' | paste -sd' ') "
+  extra="$(ss -Hltn 2>/dev/null | awk '{print $4}' | grep -Ev '^(127\.|\[::1\]|::1)' | sed 's/.*://' | sort -un |
+    while read -r p; do [[ "$allowed" == *" $p "* ]] || printf '%s ' "$p"; done)"
+  echo "${extra:-none}" >"$HB/unexpected-ports.txt"
+  if [[ -n "$extra" ]]; then
+    report warn "Ports listening on the network that no planned role uses: $extra(see ss -ltnp; stop the service or firewall it)"
+  else
+    echo "Only planned ports listen on the network"
   fi
 }
 

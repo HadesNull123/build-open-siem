@@ -26,7 +26,7 @@ s_env() {
   env_set "$env" IRIS_ADM_API_KEY "$key"
 }
 s_start() {
-  (cd "$D" && docker compose pull -q && docker compose up -d)
+  compose_service dfir-iris "$D"
   wait_http https://127.0.0.1/login 900 -k || die "IRIS did not answer after 15 minutes"
   publish_fact iris_url "https://$(my_ip)/ (user administrator, secrets/dfir-iris/admin_password)"
   kv_put integration/iris_url "https://$(my_ip)"

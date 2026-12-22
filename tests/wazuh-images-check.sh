@@ -70,7 +70,7 @@ sleep 5; EIP="$(docker inspect "$ENR" --format '{{range .NetworkSettings.Network
   openssl x509 -req -in node.csr -CA ca.crt -CAkey ca.key -CAcreateserial -days 2 -extfile ext.cnf -out node.crt
   cat node.crt ca.crt >node-chain.crt
   python3 -c 'import secrets;print(secrets.token_urlsafe(18))' >authd.pass; chmod 644 ./* ) 2>/dev/null
-for _i in $(seq 1 30); do docker exec "$ENR" /var/ossec/bin/wazuh-control status 2>/dev/null | grep 'wazuh-authd is running' >/dev/null && break; sleep 5; done
+for _i in $(seq 1 30); do grep 'wazuh-authd is running' >/dev/null <<<"$(docker exec "$ENR" /var/ossec/bin/wazuh-control status 2>/dev/null || true)" && break; sleep 5; done
 for f in node-chain.crt node.key authd.pass; do docker cp "$WORK/$f" "$ENR:/tmp/$f"; done
 docker exec "$ENR" bash -c 'O=/var/ossec
   install -m 640 -o root -g wazuh /tmp/authd.pass $O/etc/authd.pass

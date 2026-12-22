@@ -6,12 +6,25 @@ STEPS=(wait_forwarder tls rsyslog)
 
 fwd_name() { json_get "$SIEM_ETC/node.json" "d['log_shipping']['via']"; }
 
+# Targets: the chosen forwarder first, then every other forwarder of the plan as an alternative destination,
+# so a node keeps sending when one forwarder is down.
 s_wait_forwarder() {
-  local n; n="$(fwd_name)"
+  local n k total t
+  n="$(fwd_name)"; total="$(planned_count log-pipeline)"
   note "Waiting for forwarder $n"
   kv_wait "forwarder/$n/ready" 21600 >"$SIEM_STATE/log-shipper/target"
-  cat "$SIEM_STATE/log-shipper/target"
+  : >"$SIEM_STATE/log-shipper/alternatives"
+  for ((k = 1; k <= total; k++)); do
+    [[ "vector-$k" == "$n" ]] && continue
+    if t="$(kv_wait "forwarder/vector-$k/ready" 900 2>/dev/null)"; then echo "$t" >>"$SIEM_STATE/log-shipper/alternatives"
+    else warn "Forwarder vector-$k is not ready yet: re-run with --force later to add it as an alternative"; fi
+  done
+  cat "$SIEM_STATE/log-shipper/target" "$SIEM_STATE/log-shipper/alternatives"
 }
+
+# rsyslog 8.2304 and later balance over a list of targets and skip the ones that are down; older releases
+# get the classic failover chain (second action used only while the first one is suspended).
+rsyslog_has_pool() { dpkg --compare-versions "$(dpkg-query -W -f='${Version}' rsyslog 2>/dev/null || echo 0)" ge 8.2304; }
 
 s_tls() {
   apt_install rsyslog rsyslog-gnutls
@@ -41,12 +54,30 @@ for f in sorted(glob.glob(os.path.join(sys.argv[1], "*.xml"))):
         tag = os.path.basename(f)[:-4]
         print(f'input(type="imfile" File="{loc}" Tag="{tag}:")')
 PY
-    cat <<CONF
-*.* action(type="omfwd" target="$host" port="$port" protocol="tcp"
-           StreamDriver="gtls" StreamDriverMode="1" StreamDriverAuthMode="x509/certvalid"
+    local alts=() a tls='StreamDriver="gtls" StreamDriverMode="1" StreamDriverAuthMode="x509/certvalid"'
+    mapfile -t alts < <(grep . "$SIEM_STATE/log-shipper/alternatives" 2>/dev/null || true)
+    if ((${#alts[@]} == 0)); then
+      cat <<CONF
+*.* action(type="omfwd" target="$host" port="$port" protocol="tcp" $tls
            queue.type="LinkedList" queue.filename="siem_fwd" queue.maxDiskSpace="1g"
            queue.saveOnShutdown="on" action.resumeRetryCount="-1")
 CONF
+    elif rsyslog_has_pool; then
+      local list="\"$host\""; for a in "${alts[@]}"; do list+=", \"${a%:*}\""; done
+      cat <<CONF
+*.* action(type="omfwd" target=[$list] port="$port" protocol="tcp" $tls
+           pool.resumeInterval="10"
+           queue.type="LinkedList" queue.filename="siem_fwd" queue.maxDiskSpace="1g"
+           queue.saveOnShutdown="on" action.resumeRetryCount="-1")
+CONF
+    else
+      # Failover chain: the main queue is disk-assisted so nothing is lost while every forwarder is down
+      echo 'main_queue(queue.type="LinkedList" queue.filename="siem_main" queue.maxDiskSpace="1g" queue.saveOnShutdown="on")'
+      echo "*.* action(type=\"omfwd\" target=\"$host\" port=\"$port\" protocol=\"tcp\" $tls action.resumeRetryCount=\"-1\" action.resumeInterval=\"10\")"
+      for a in "${alts[@]}"; do
+        echo "& action(type=\"omfwd\" target=\"${a%:*}\" port=\"${a##*:}\" protocol=\"tcp\" $tls action.execOnlyWhenPreviousIsSuspended=\"on\" action.resumeRetryCount=\"-1\")"
+      done
+    fi
   } >/etc/rsyslog.d/60-siem-forward.conf
   rsyslogd -N1 -f /etc/rsyslog.conf
   svc_start rsyslog
@@ -63,5 +94,6 @@ role_health() {
   local target; target="$(cat "$SIEM_STATE/log-shipper/target" 2>/dev/null)"
   emit_e2e
   hc_svc rsyslog
-  hc "TLS connection to forwarder $(fwd_name) ($target)" bash -c "ss -Htn state established dst ${target%:*} | grep -q ':${target##*:}'"
+  hc "TLS connection to a forwarder ($(fwd_name) or an alternative)" bash -c "ss -Htn state established | grep -q ':${target##*:}'"
+  hc "alternative forwarders configured" test -s "$SIEM_STATE/log-shipper/alternatives" -o "$(planned_count log-pipeline)" -le 1
 }

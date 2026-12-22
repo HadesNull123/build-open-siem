@@ -22,7 +22,7 @@ s_prepare() {
   chmod 600 "$env"
 }
 s_start() {
-  (cd "$D" && docker compose pull -q && docker compose up -d)
+  compose_service shuffle "$D"
   wait_http https://127.0.0.1:3443/ 900 -k || die "Shuffle did not answer after 15 minutes"
   publish_fact shuffle_url "https://$(my_ip):3443/ (create the admin account at the first login)"
 }

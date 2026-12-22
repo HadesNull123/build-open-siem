@@ -16,12 +16,15 @@
 #   --no-wait        exit once the roles are installed, without waiting for the whole cluster
 #   --verbose        show the full output of every step
 #   --skip-os-check  allow an untested operating system
-#   --harden / --no-harden   CIS hardening of the OS before installing (default: ask)
+#   --harden / --no-harden   CIS hardening of the OS before installing (default: on; asked [Y/n] when interactive)
 #   --cis-level 1|2  CIS level (default 1)
+#   --firewall / --no-firewall   nftables allow-list built from the cluster (default: off; asked [y/N] when interactive)
+#   --admin-cidr CIDR    network allowed to reach the admin web UIs and SSH when --firewall is on (e.g. 10.10.0.0/24)
 #   --ssh-key-only   disable SSH password login (only if the machine already has an SSH key, to avoid lock-out)
 #   --deploy-mode auto|native|docker   install with OS packages or Docker (auto: per role)
 #   --ship-logs yes|no   send this machine's logs to the SIEM (default yes; no = keep logs local only)
-#   --forwarder NAME|direct   forwarder to go through (e.g. vector-1); direct = straight to Wazuh (default)
+#   --forwarder auto|NAME|direct   auto (default) = through a forwarder and Kafka when the cluster has forwarders;
+#                                  NAME = a given forwarder (e.g. vector-1); direct = straight to Wazuh, no queue
 #   --versions pinned|latest  pinned = tested versions from versions.env (default);
 #                    latest = newest stable release of each component at install time (UNTESTED)
 #   --sources a,b    optional log sources for cloud-logs / log-pipeline (e.g. gcp-pubsub,office365,syslog-plain)
@@ -35,6 +38,8 @@ CA_SHA256="__CA_SHA256__"
 EXPORT_ROLES="__EXPORT_ROLES__"
 EXPORT_MODE="__EXPORT_MODE__"
 EXPORT_HARDEN="__EXPORT_HARDEN__"
+EXPORT_FIREWALL="__EXPORT_FIREWALL__"
+EXPORT_ADMIN_CIDR="__EXPORT_ADMIN_CIDR__"
 EXPORT_CIS_LEVEL="__EXPORT_CIS_LEVEL__"
 EXPORT_DEPLOY_MODE="__EXPORT_DEPLOY_MODE__"
 EXPORT_SHIP_LOGS="__EXPORT_SHIP_LOGS__"
@@ -46,11 +51,14 @@ EXPORT_SOURCES="__EXPORT_SOURCES__"
 [[ "$EXPORT_SHIP_LOGS" == "__EXPORT_""SHIP_LOGS__" ]] && EXPORT_SHIP_LOGS=ask
 [[ "$EXPORT_FORWARDER" == "__EXPORT_""FORWARDER__" ]] && EXPORT_FORWARDER=ask
 [[ "$EXPORT_HARDEN" == "__EXPORT_""HARDEN__" ]] && EXPORT_HARDEN=ask
+[[ "$EXPORT_FIREWALL" == "__EXPORT_""FIREWALL__" ]] && EXPORT_FIREWALL=ask
+[[ "$EXPORT_ADMIN_CIDR" == "__EXPORT_""ADMIN_CIDR__" ]] && EXPORT_ADMIN_CIDR=""
 [[ "$EXPORT_CIS_LEVEL" == "__EXPORT_""CIS_LEVEL__" ]] && EXPORT_CIS_LEVEL=1
 [[ "$EXPORT_DEPLOY_MODE" == "__EXPORT_""DEPLOY_MODE__" ]] && EXPORT_DEPLOY_MODE=auto
 
 ROLES_ARG="" YES=0 LIST=0 NO_WAIT=0 SKIP_OS=0 MY_IP="" MY_HOST=""
 SIEM_FORCE=0 SIEM_VERBOSE=0
+FIREWALL="$EXPORT_FIREWALL" ADMIN_CIDR="$EXPORT_ADMIN_CIDR"
 HARDEN="$EXPORT_HARDEN" CIS_LEVEL="$EXPORT_CIS_LEVEL" SSH_KEY_ONLY=0 DEPLOY_MODE="$EXPORT_DEPLOY_MODE"
 SHIP_LOGS="$EXPORT_SHIP_LOGS" FORWARDER="$EXPORT_FORWARDER" VERSIONS="$EXPORT_VERSIONS" SOURCES="$EXPORT_SOURCES"
 while (($#)); do
@@ -66,6 +74,9 @@ while (($#)); do
     --skip-os-check) SKIP_OS=1 ;;
     --harden) HARDEN=yes ;;
     --no-harden) HARDEN=no ;;
+    --firewall) FIREWALL=yes ;;
+    --no-firewall) FIREWALL=no ;;
+    --admin-cidr) ADMIN_CIDR="$2"; shift ;;
     --cis-level) CIS_LEVEL="$2"; shift ;;
     --ssh-key-only) SSH_KEY_ONLY=1 ;;
     --deploy-mode) DEPLOY_MODE="$2"; shift ;;
@@ -100,9 +111,16 @@ if [[ -r /etc/os-release ]]; then
   . /etc/os-release
 fi
 OS_DESC="${PRETTY_NAME:-unknown}"
-if [[ "${ID:-}" != ubuntu || ! "${VERSION_ID:-}" =~ ^(22\.04|24\.04)$ ]] && ((SKIP_OS == 0)); then
-  fail "The installer is written for Ubuntu 22.04/24.04 (this machine: $OS_DESC). Use --skip-os-check to try anyway."
+# Supported: Ubuntu 22.04/24.04 LTS and Debian 12, on any x86_64 machine (bare metal, any hypervisor, any cloud VM).
+# Nothing depends on a cloud provider: no metadata service, no managed load balancer or VIP, no cloud storage.
+supported_os() {
+  case "${ID:-}:${VERSION_ID:-}" in ubuntu:22.04|ubuntu:24.04|debian:12) return 0 ;; esac
+  return 1
+}
+if ! supported_os && ((SKIP_OS == 0)); then
+  fail "Supported systems: Ubuntu 22.04/24.04 and Debian 12 (this machine: $OS_DESC). Use --skip-os-check to try anyway."
 fi
+[[ "$(uname -m)" == x86_64 ]] || ((SKIP_OS)) || fail "Only x86_64 is supported (this machine: $(uname -m)). Use --skip-os-check to try anyway."
 need=()
 for c in curl python3 tar sha256sum ss; do command -v "$c" >/dev/null 2>&1 || need+=("$c"); done
 if ((${#need[@]})); then
@@ -223,14 +241,36 @@ for r in d["roles"]:
   if [[ -n "$ROLES_ARG" ]]; then
     if [[ "$HARDEN" == ask ]]; then
       if ((YES)) || [[ ! -r /dev/tty ]]; then
-        HARDEN=no; msg "Cannot ask: skipping hardening (use --harden to enable it)"
+        HARDEN=yes; msg "Hardening is on by default (use --no-harden to skip it)"
       else
         msg ""
         msg "CIS Ubuntu Level $CIS_LEVEL hardening before installing: SSH, auditd, sysctl, UFW firewall (only the ports"
         msg "the roles need), fail2ban, automatic security updates, removal of unused services. Backed up, undo with siem-hardening-undo."
-        read -r -p "Apply hardening to this machine? (y/N) " a </dev/tty
-        [[ "$a" =~ ^[yY] ]] && HARDEN=yes || HARDEN=no
+        read -r -p "Apply hardening to this machine? [Y/n] " a </dev/tty
+        [[ "$a" =~ ^[nN] ]] && HARDEN=no || HARDEN=yes
       fi
+    fi
+    # Optional host firewall (nftables allow-list), off unless chosen
+    if [[ "$FIREWALL" == ask ]]; then
+      if ((YES)) || [[ ! -r /dev/tty ]]; then FIREWALL=no; else
+        msg ""
+        msg "Optional host firewall: only the cluster, the log sources and your admin network may reach this machine's ports."
+        read -r -p "Turn on the nftables allow-list? [y/N] " a </dev/tty
+        [[ "$a" =~ ^[yY] ]] && FIREWALL=yes || FIREWALL=no
+      fi
+    fi
+    if [[ "$FIREWALL" == yes && -z "$ADMIN_CIDR" ]]; then
+      if ((YES)) || [[ ! -r /dev/tty ]]; then
+        ADMIN_CIDR="${SSH_CLIENT%% *}"; [[ -n "$ADMIN_CIDR" ]] && ADMIN_CIDR="$ADMIN_CIDR/32"
+      else
+        read -r -p "Admin network allowed to reach SSH and the web UIs (CIDR) [${SSH_CLIENT%% *}/32]: " ADMIN_CIDR </dev/tty
+        [[ -n "$ADMIN_CIDR" ]] || ADMIN_CIDR="${SSH_CLIENT%% *}/32"
+      fi
+    fi
+    [[ "$FIREWALL" =~ ^(yes|no)$ ]] || fail "--firewall: answer yes or no"
+    if [[ "$FIREWALL" == yes ]]; then
+      python3 -c 'import ipaddress,sys; ipaddress.ip_network(sys.argv[1], strict=False)' "$ADMIN_CIDR" 2>/dev/null \
+        || fail "--admin-cidr must be a network such as 10.10.0.0/24 (got '$ADMIN_CIDR')"
     fi
     # Logs of this machine: send them to the SIEM or not, and through which forwarder
     mapfile -t FWDS < <(python3 -c 'import json,sys;print("\n".join(json.loads(sys.argv[1]).get("forwarders",[])))' "$PLAN" | grep .)
@@ -241,12 +281,14 @@ for r in d["roles"]:
       fi
     fi
     if [[ "$SHIP_LOGS" == yes && "$FORWARDER" == ask ]]; then
-      FORWARDER=direct
+      FORWARDER=auto
       if ((${#FWDS[@]})) && ((YES == 0)) && [[ -r /dev/tty ]]; then
-        msg "Choose the log path: 0) straight to Wazuh"
+        msg "Choose the log path: 0) through the queue, forwarder chosen automatically (recommended)"
         for i in "${!FWDS[@]}"; do msg "  $((i + 1))) through forwarder ${FWDS[$i]}"; done
+        msg "  d) straight to Wazuh, no queue"
         read -r -p "Choice [0]: " a </dev/tty
         if [[ "$a" =~ ^[0-9]+$ ]] && ((a >= 1 && a <= ${#FWDS[@]})); then FORWARDER="${FWDS[$((a - 1))]}"; fi
+        [[ "$a" == d ]] && FORWARDER=direct
       fi
     fi
     [[ "$SHIP_LOGS" =~ ^(yes|no)$ ]] || fail "--ship-logs accepts yes or no"
@@ -260,9 +302,10 @@ print(json.dumps({"hostname":sys.argv[1],"ip":sys.argv[2],"os":sys.argv[3],
   "fqdn":socket.getfqdn(),"roles":[r for r in sys.argv[4].split(",") if r],
   "deploy_mode":sys.argv[5], "versions":sys.argv[11], "sources":[x for x in sys.argv[12].split(",") if x],
   "log_shipping":{"enabled":sys.argv[9]=="yes","via":sys.argv[10]},
-  "hardening":{"enabled":sys.argv[6]=="yes","level":int(sys.argv[7]),"ssh_key_only":sys.argv[8]=="1"}}))' \
+  "hardening":{"enabled":sys.argv[6]=="yes","level":int(sys.argv[7]),"ssh_key_only":sys.argv[8]=="1"},
+  "firewall":{"enabled":sys.argv[13]=="yes","admin_cidr":sys.argv[14]}}))' \
       "$MY_HOST" "$MY_IP" "$OS_DESC" "$ROLES_ARG" "$DEPLOY_MODE" "$HARDEN" "$CIS_LEVEL" "$SSH_KEY_ONLY" \
-      "$SHIP_LOGS" "$FORWARDER" "$VERSIONS" "$SOURCES")"
+      "$SHIP_LOGS" "$FORWARDER" "$VERSIONS" "$SOURCES" "$FIREWALL" "$ADMIN_CIDR")"
     REG="$(http_json POST /api/v1/register "$body")" || fail "Refused by the bootstrap server: $(detail <<<"$REG")"
     (umask 077; python3 -c 'import json,sys
 d=json.loads(sys.argv[1]); d["my_ip"]=sys.argv[2]; d["my_host"]=sys.argv[3]
@@ -306,8 +349,32 @@ for r in "${MY_ROLES[@]}"; do
   run_role "$r" || exit 1
 done
 
+if ((NO_WAIT)) && [[ ! -d /run/systemd/system ]]; then
+  ok "Roles installed on this machine (no systemd here: run the installer again without --no-wait to finish it)."
+  exit 0
+fi
 if ((NO_WAIT)); then
-  ok "Roles installed on this machine. Run the script again (without --no-wait) to wait for the cluster and finish."
+  # Keep reporting the health checks until the cluster passes, then finalize (siem-finish timer, self-removing)
+  cat >/etc/systemd/system/siem-finish.service <<UNIT
+[Unit]
+Description=Build Open SIEM: report health until the cluster completes, then finalize this node
+After=network-online.target
+[Service]
+Type=oneshot
+ExecStart=/bin/bash $SIEM_HOME/bundle/lib/finish-later.sh
+UNIT
+  cat >/etc/systemd/system/siem-finish.timer <<'UNIT'
+[Unit]
+Description=Build Open SIEM: finalize this node once the cluster completes
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=2min
+[Install]
+WantedBy=timers.target
+UNIT
+  chmod 644 /etc/systemd/system/siem-finish.service /etc/systemd/system/siem-finish.timer
+  systemctl daemon-reload && systemctl enable --now siem-finish.timer >/dev/null
+  ok "Roles installed on this machine. It reports its health every 2 minutes until the whole cluster passes, then finalizes itself."
   exit 0
 fi
 wait_cluster_complete || exit 1

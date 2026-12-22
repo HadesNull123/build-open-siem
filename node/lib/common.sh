@@ -148,7 +148,21 @@ wait_peers() {
 my_ip()        { json_get "$SIEM_ETC/node.json" "d['my_ip']"; }
 role_name()    { json_get "$SIEM_ETC/node.json" "d['roles']['$1']['name']"; }
 role_ordinal() { json_get "$SIEM_ETC/node.json" "d['roles']['$1']['ordinal']"; }
+# Brownfield: components the operator already runs. provided_roles lists the roles they replace; external
+# holds how to reach them (no secrets: those are vault secrets under external/<component>/<field>).
+provided_role() { [[ "$(cluster_json | python3 -c 'import json,sys;print(sys.argv[1] in json.load(sys.stdin).get("provided_roles",[]))' "$1")" == True ]]; }
+role_available() { [[ "$(planned_count "$1")" != 0 ]] || provided_role "$1"; }
+ext_on()  { [[ "$(cluster_json | python3 -c 'import json,sys;print(sys.argv[1] in json.load(sys.stdin).get("external",{}))' "$1")" == True ]]; }
+ext_get() {
+  cluster_json | python3 -c 'import json,sys
+v=json.load(sys.stdin).get("external",{}).get(sys.argv[1],{}).get(sys.argv[2],"")
+print(",".join(v) if isinstance(v,list) else v)' "$1" "$2"
+}
+# Every log goes through Kafka: the cluster's own brokers or the operator's existing Kafka
+queue_planned() { [[ "$(planned_count kafka)" != 0 ]] || ext_on kafka; }
 plan_opt()     { json_get "$SIEM_ETC/node.json" "d['options'].get('$1','')"; }
+local_secret() { cat "$SIEM_ETC/secrets/$1"; }   # the node's own copy, works after the bootstrap is gone
+has_role()     { [[ "$(json_get "$SIEM_ETC/node.json" "'$1' in d.get('roles', {})")" == True ]]; }
 
 # Node TLS certificate issued by the internal CA (requested once, reused on re-runs)
 ensure_node_cert() {
@@ -189,6 +203,7 @@ svc_start() {
   if has_systemd; then
     systemctl daemon-reload
     systemctl enable "$name" >/dev/null 2>&1 || true
+    svc_resilience "$name"
     systemctl restart "$name"
     return
   fi
@@ -210,6 +225,32 @@ svc_start() {
   fi
   echo $! >"/run/siem-svc/$name.pid"
   warn "No systemd on this machine: running $name in the background (test use only)"
+}
+# Every long-running service the installer starts comes back on its own: a drop-in adds Restart=on-failure
+# (unless the unit already restarts), a start-rate limit that still allows recovery, and at least 65536 open
+# files. One-shot units (compose stacks, timers) are left alone. Packaged units are not edited in place.
+svc_resilience() {
+  local name="${1%.service}" type restart nofile dir
+  type="$(systemctl show -p Type --value "$name" 2>/dev/null)"
+  [[ -n "$type" && "$type" != oneshot ]] || return 0
+  restart="$(systemctl show -p Restart --value "$name" 2>/dev/null)"
+  nofile="$(systemctl show -p LimitNOFILE --value "$name" 2>/dev/null)"
+  [[ "$restart" == no || -z "$restart" ]] && restart=on-failure
+  if [[ "$nofile" != infinity ]] && ! [[ "$nofile" =~ ^[0-9]+$ && "$nofile" -ge 65536 ]]; then nofile=65536; fi
+  dir="/etc/systemd/system/$name.service.d"
+  mkdir -p "$dir"
+  cat >"$dir/10-siem-resilience.conf" <<UNIT
+# siem-installer: restart on failure, survive reboots, enough file descriptors
+[Unit]
+StartLimitIntervalSec=600
+StartLimitBurst=10
+[Service]
+Restart=$restart
+RestartSec=5s
+LimitNOFILE=$nofile
+UNIT
+  chmod 644 "$dir/10-siem-resilience.conf"
+  systemctl daemon-reload
 }
 svc_stop() {
   local name="$1"
@@ -307,8 +348,44 @@ install_docker() {
     >/etc/apt/sources.list.d/docker.list
   apt_update
   apt_install docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
+  # Container log rotation and live-restore even without the hardening role (the hardening role merges more)
+  if [[ ! -s /etc/docker/daemon.json ]]; then
+    install -d -m 755 /etc/docker
+    printf '{\n  "log-driver": "json-file",\n  "log-opts": {"max-size": "50m", "max-file": "5"},\n  "live-restore": true\n}\n' >/etc/docker/daemon.json
+  fi
   svc_start docker
 }
+# compose_service NAME DIR [project]: pull the images, then run the stack through a systemd unit
+# (siem-compose-NAME), enabled at boot and ordered after Docker and the network; the containers also have
+# restart: unless-stopped, so a crashed container comes back on its own.
+compose_service() {
+  local name="$1" dir="$2" proj="${3:-}" unit
+  unit="/etc/systemd/system/siem-compose-$name.service"
+  (cd "$dir" && docker compose ${proj:+-p "$proj"} pull -q) || warn "Could not pull every image for $name, using the local ones"
+  cat >"$unit" <<UNIT
+[Unit]
+Description=$name (docker compose, siem-installer)
+Requires=docker.service
+After=docker.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+WorkingDirectory=$dir
+ExecStart=/usr/bin/docker compose ${proj:+-p $proj }up -d --remove-orphans
+# upstream compose files do not always set a restart policy: make every container of the stack restart
+ExecStartPost=/bin/sh -c 'ids=\$\$(/usr/bin/docker compose ${proj:+-p $proj }ps -q); [ -z "\$\$ids" ] || /usr/bin/docker update --restart unless-stopped \$\$ids >/dev/null'
+ExecStop=/usr/bin/docker compose ${proj:+-p $proj }stop
+TimeoutStartSec=0
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+  chmod 644 "$unit"
+  svc_start "siem-compose-$name"
+}
+
 compose_running() { # compose_running DIR [project] -> every container is running
   local dir="$1" proj="${2:-}" total running
   total="$(cd "$dir" && docker compose ${proj:+-p "$proj"} ps -a -q | wc -l)"

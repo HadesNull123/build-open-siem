@@ -24,7 +24,7 @@ volumes: {data: {}}
 YAML
 }
 s_start() {
-  (cd "$D" && docker compose pull -q && docker compose up -d)
+  compose_service dependency-track "$D"
   wait_http http://127.0.0.1:8081/api/version 900 || die "Dependency-Track API did not answer"
   publish_fact dependency_track_url "http://$(my_ip):8082/ (first login admin/admin, change it now)"
 }

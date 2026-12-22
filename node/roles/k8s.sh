@@ -44,13 +44,26 @@ s_repos() {
 
 s_wait_manager() { kv_wait wazuh/server/wazuh-1/ready 21600; }
 mgr() { peers wazuh-server | awk '$1==1{print $3}'; }
+# Where Falcosidekick sends: a forwarder (plain syslog 5514, then the Kafka queue) when the plan has forwarders,
+# otherwise the Wazuh master on 514
+falco_target() {
+  local n t
+  n="$(planned_count log-pipeline)"
+  if [[ "$n" != 0 ]]; then
+    t="$(kv_wait "forwarder/vector-$(( $(cksum <<<"$(cat "$SIEM_STATE/k8s/cluster")" | cut -d' ' -f1) % n + 1 ))/ready" 21600)"
+    echo "${t%:*} 5514"
+  else
+    echo "$(mgr) 514"
+  fi
+}
 
 s_falco() {
-  local cl; cl="$(cat "$SIEM_STATE/k8s/cluster")"
+  local cl host port; cl="$(cat "$SIEM_STATE/k8s/cluster")"
+  read -r host port < <(falco_target)
   hm upgrade --install falco falcosecurity/falco $(cv FALCO) -n falco --create-namespace --wait --timeout 15m \
     --set driver.kind=modern_ebpf --set tty=true \
     --set falcosidekick.enabled=true --set falcosidekick.webui.enabled=false \
-    --set falcosidekick.config.syslog.host="$(mgr)" --set falcosidekick.config.syslog.port=514 \
+    --set falcosidekick.config.syslog.host="$host" --set falcosidekick.config.syslog.port="$port" \
     --set falcosidekick.config.syslog.protocol=tcp --set falcosidekick.config.syslog.format=json \
     --set falcosidekick.config.syslog.minimumpriority=notice \
     --set-string "falcosidekick.config.customfields=cluster:$cl"

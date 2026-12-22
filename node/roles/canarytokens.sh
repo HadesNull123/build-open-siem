@@ -18,7 +18,7 @@ s_env() {
   chmod 600 "$D"/*.env
   publish_fact canarytokens "http://$(my_ip)/generate (domain $dom must have its NS pointing to this machine)"
 }
-s_start() { (cd "$D" && docker compose pull -q && docker compose up -d); wait_http http://127.0.0.1/generate 600 || die "Canarytokens did not answer"; }
+s_start() { compose_service canarytokens "$D"; wait_http http://127.0.0.1/generate 600 || die "Canarytokens did not answer"; }
 role_health() {
   hc "every Canarytokens container is running" compose_running "$D"
   hc_http "token generation page answers" http://127.0.0.1/generate

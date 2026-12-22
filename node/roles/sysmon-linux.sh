@@ -8,8 +8,8 @@ s_eula() {
     die "Sysmon requires accepting the Microsoft EULA. Read https://github.com/microsoft/SysmonForLinux, then run again with SIEM_ACCEPT_SYSMON_EULA=yes"
 }
 s_repo() {
-  local v; v="$(. /etc/os-release && echo "$VERSION_ID")"
-  download "https://packages.microsoft.com/config/ubuntu/${v}/packages-microsoft-prod.deb" /tmp/ms-prod.deb
+  local id v; id="$(. /etc/os-release && echo "$ID")"; v="$(. /etc/os-release && echo "$VERSION_ID")"
+  download "https://packages.microsoft.com/config/${id}/${v}/packages-microsoft-prod.deb" /tmp/ms-prod.deb
   apt_install /tmp/ms-prod.deb
   apt_update
 }

@@ -8,6 +8,8 @@ The installer in this repository covers the build part of the plan (installing, 
 
 - [Summary](#summary)
 - [Architecture](#architecture)
+- [Log queue design](#log-queue-design)
+- [Measured capacity and failure tests](#measured-capacity-and-failure-tests)
 - [Components and license notes](#components-and-license-notes)
 - [Mapping to security standards](#mapping-to-security-standards)
 - [Additional tools that close the gaps](#additional-tools-that-close-the-gaps)
@@ -52,9 +54,10 @@ flowchart LR
     EDGE["WAF, firewall, VPN,<br/>OpenCanary"]
   end
 
-  subgraph PIPE["Log pipeline"]
-    SHIP["Fluent Bit / Vector"]
-    KAFKA[("Kafka<br/>(medium and large)")]
+  subgraph PIPE["Log pipeline (every tier)"]
+    SHIP["rsyslog / Vector forwarders"]
+    KAFKA[("Kafka siem-logs<br/>RF 3, 7 days")]
+    CONS["Queue consumer<br/>on each manager"]
   end
 
   subgraph CORE["SIEM core (security zone)"]
@@ -84,15 +87,16 @@ flowchart LR
   WORM[("Object storage<br/>with Object Lock")]
   MON["Prometheus + Grafana<br/>(SIEM health)"]
 
-  VM --> MGR
+  VM -->|FIM, SCA, inventory| MGR
+  VM -->|log lines| SHIP
   K8S --> SHIP
-  NET --> MGR
-  CLOUD --> MGR
-  EDGE -->|syslog| MGR
-  SHIP --> KAFKA --> MGR
-  SHIP -.small deployments.-> MGR
+  NET --> SHIP
+  CLOUD -->|pulled by modules| MGR
+  EDGE -->|syslog TLS| SHIP
+  SHIP --> KAFKA --> CONS -->|capped rate| MGR
+  SHIP -->|raw archive| WORM
   MGR --> IDX --> DASH
-  MGR -->|archives.json| WORM
+  IDX -->|daily snapshots| WORM
   MGR -->|alerts level 10+| SHUF
   SHUF --> IRIS
   SHUF --> CHAT
@@ -114,11 +118,53 @@ Wazuh is the only place where events are correlated; every other tool either fee
 
 **Data flows:**
 
-- **Logs:** source → Wazuh agent, Fluent Bit or Vector → (Kafka at medium scale) → Wazuh manager → indexer. In parallel, raw logs are compressed and pushed to object storage with Object Lock.
+- **Logs:** source → rsyslog or a device → Vector forwarder → Kafka → queue consumer on each Wazuh manager → spool file → Wazuh (rate capped) → indexer, in every tier. In parallel, the forwarders write every raw event to object storage with Object Lock. Only the agent's own state traffic (file integrity, configuration assessment, inventory, active response) and the cloud modules bypass the queue; see [Log queue design](#log-queue-design).
 - **Alerts:** Wazuh → Shuffle → a case in IRIS and a message in the team chat. Shuffle calls the Wazuh API for active response to block an IP or isolate a host.
 - **IOCs:** MISP → Wazuh CDB lists and Suricata rules, refreshed hourly. Velociraptor hunts on hosts with the same IOCs.
 - **Admin access:** administrator → Keycloak (MFA) → Teleport or Warpgate → hosts, Kubernetes clusters, databases. Every session is recorded and logged to Wazuh.
 - **Application delivery:** CI scans with Trivy and Gitleaks → Cosign signs the image → Kyverno only admits signed images.
+
+## Log queue design
+
+This is the design the installer implements (version 0.2.0).
+
+**Every log line goes through Kafka, in every tier.** A queue in front of Wazuh is needed because Wazuh's inputs accept data faster than its analysis engine can process it and drop the excess without telling the sender. Measured on the official 4.14.12 image: a 4 vCPU manager analyses about 6,500 alert-raising events/s; fed 12,000 events/s it dropped about half, and fed without limit it dropped 97 %.
+
+| Hop | Component | Protection |
+|---|---|---|
+| Host -> forwarder | rsyslog over TLS, a primary and a backup forwarder, 1 GB disk queue | Failover chain, nothing lost while every forwarder is down |
+| Device -> forwarder | syslog TLS 6514 (client certificate required), syslog 5514, HTTP 8088 (TLS + basic auth) | Two forwarder addresses per device; no virtual IP |
+| Forwarder -> Kafka | Vector with a 20 GB disk buffer (`vector_buffer_gb`), mutual TLS | Blocks when full, never drops |
+| Kafka | Topic `siem-logs`: 12 partitions, RF 3, min ISR 2, 7 days, ACLs per client | One broker can be lost without losing writes |
+| Kafka -> manager | Vector consumer on each manager (group `siem-managers`), acknowledgements only after the line is written | The offset is committed only once the line is on the manager's disk |
+| Spool -> analysis | Daily spool file read by Wazuh logcollector at `manager_max_eps` (default 4,500/s: 70 % of the measured ceiling), queue 220,000, `only-future-events no` | Excess waits in the spool and in Kafka; drop counters are health checks |
+
+With three or more managers, the master (`wazuh-1`) does not consume, so the API, agent enrollment and the cloud modules are not slowed down by log analysis.
+
+**Flows that cannot be queued:** the Wazuh agent's own protocol (file integrity, configuration assessment, inventory, active response, enrollment; protected by the agent's 50,000-event queue and its list of every manager), and the cloud modules (the manager pulls from the cloud, which already stores the logs).
+
+**Alerts on the pipeline:** consumer lag above `queue_lag_alert_events` (1,000,000 by default) or growing for 30 minutes, a log source silent for too long, a forwarder or consumer down, analysis drops on a manager, disks above 75 %.
+
+**Runs anywhere:** no virtual IP and no load balancer (agents and devices list several managers and forwarders), SeaweedFS as the default S3 store with Object Lock (any S3 you already run works too; an NFS path is possible for snapshots but is not delete-proof), and no Kubernetes needed for the SOC tools. Supported node systems: Ubuntu 22.04, Ubuntu 24.04 and Debian 12 on x86_64.
+
+## Measured capacity and failure tests
+
+Sandbox: 4 vCPU shared by 3 Kafka brokers, 2 forwarders, 2 managers and their consumers; every event raises an alert.
+
+| Test | Result |
+|---|---|
+| 30 s at 1,000 / 3,000 / 6,000 events/s | 100 % delivered, drained 10 to 11 s after the send, 0 drops |
+| 30 s at 9,000 events/s with the cap at what the managers sustain | 270,000 / 270,000 delivered, 12 s drain, 0 drops |
+| Same load with the cap set too high | About 20 % dropped inside Wazuh while Kafka showed no lag: the reason the cap is 70 % of the ceiling |
+| Manager killed for 60 s during a drain | 60,000 / 60,000 delivered, the rest 4 s after the restart |
+| Kafka broker killed while sending | 60,000 / 60,000 delivered with the broker down; it rejoined the in-sync replicas |
+| Forwarder killed while receiving | Every accepted event delivered |
+| Client without a certificate or with another CA (6514, Kafka) | Refused, nothing reached a manager |
+| Bootstrap server wiped, then a new agent enrolls | Enrolled with the handover package's password and CA; wrong password and another CA refused |
+
+Not measured yet (need real VMs): a dedicated 8 vCPU manager, an indexer node loss under load, and a snapshot restore from SeaweedFS.
+
+**Large tier decision:** about 300 GB/day averages 11,600 events/s, with peaks about three times higher. Four managers at 4,500/s (18,000/s) fit the average but let peaks queue for a long time, so the `large` preset uses **six managers** (27,000/s). The wizard keeps the count editable.
 
 ## Components and license notes
 
@@ -560,7 +606,7 @@ On AWS Singapore the security infrastructure costs about **USD 2,300 to 2,900 pe
 
 **Indexer storage formula:** GB/day × hot retention days × 2 (1 replica) × 1.2 (headroom). Small: 25 × 90 × 2 × 1.2 ≈ 5.4 TB over 3 nodes. Medium: 100 × 90 × 2 × 1.2 ≈ 21.6 TB over 5 nodes. This assumes every log is indexed; indexing only alerts and keeping raw logs in the archive cuts the size several times.
 
-The installer's `small`, `medium` and `large` presets follow these node counts (see the README).
+The tables below are the original cloud cost estimates. The installer's presets now add the log queue to every tier and use 6 managers in `large`; its own estimate per package (VMs, vCPU, RAM, disk) is shown in the setup wizard and in the README section [Packages](../README.md#packages-minimal-full-custom). For example, `small` with the Minimal package is 8 VMs, 36 vCPU, 108 GB RAM; `small` with every tool is 20 VMs, 90 vCPU, 212 GB.
 
 ### Small (about 100 VMs, 1 Kubernetes cluster, 25 GB/day)
 

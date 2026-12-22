@@ -4,15 +4,18 @@
 #   syslog over mutual TLS on 6514 (always; used by the log-shipper role)
 #   optional (--sources): syslog-plain (UDP/TCP 5514), http (HTTPS 8088, basic auth, NDJSON), kafka-external
 # Path to the Wazuh managers (plan option log_path):
-#   with Kafka : inputs -> Kafka topic siem-logs (acks=all) -> consumer group siem-vector -> managers
-#   direct     : inputs -> managers
+#   with Kafka (default whenever the cluster has Kafka): inputs -> Kafka topic siem-logs (acks=all, idempotent);
+#                the Wazuh managers read the topic themselves into a local spool (see wazuh-server role)
+#   direct     : inputs -> local HAProxy (rate cap, one manager per forwarder, the others as backups) -> managers
 # Lines are forwarded unchanged (no parsing) so Wazuh decodes the original syslog/JSON. Each sink has a disk
-# buffer, and a local HAProxy sends to one manager per forwarder with the other managers as automatic backups.
+# buffer that blocks when full, so nothing is dropped silently.
 # Optional raw log archive to S3-compatible object storage (Object Lock recommended): set when running install.sh
 #   SIEM_ARCHIVE_S3_ENDPOINT SIEM_ARCHIVE_S3_BUCKET SIEM_ARCHIVE_S3_REGION SIEM_ARCHIVE_S3_KEY SIEM_ARCHIVE_S3_SECRET
 # Optional external Kafka: SIEM_EXT_KAFKA_BOOTSTRAP, SIEM_EXT_KAFKA_TOPICS (comma separated), mutual TLS with this
 # node's certificate unless SIEM_EXT_KAFKA_TLS=no.
 # shellcheck disable=SC2034
+# shellcheck source=../lib/vector.sh
+source "$SIEM_HOME/bundle/lib/vector.sh"
 STEPS=(install wait_manager tls haproxy config service)
 VCFG=/etc/vector/vector.yaml
 
@@ -23,30 +26,26 @@ log_path() {
   local mode; mode="$(plan_opt log_path)"
   case "$mode" in
     direct) echo direct ;;
-    kafka) [[ "$(planned_count kafka)" != 0 ]] || die "log_path=kafka but the plan has no Kafka"; echo kafka ;;
-    *) if [[ "$(planned_count kafka)" != 0 ]]; then echo kafka; else echo direct; fi ;;
+    kafka) queue_planned || die "log_path=kafka but the plan has no Kafka"; echo kafka ;;
+    *) if queue_planned; then echo kafka; else echo direct; fi ;;
   esac
 }
 
 s_install() {
-  if ! pkg_installed vector; then
-    curl -fsSL "$VECTOR_SETUP_URL" -o /tmp/vector-setup.sh
-    bash /tmp/vector-setup.sh
-    apt_install vector
-  fi
-  apt_install haproxy
-  vector --version
+  install_vector
+  vector_unit_dropin
+  [[ "$(log_path)" == direct ]] && apt_install haproxy
+  return 0
 }
 
-s_wait_manager() { kv_wait wazuh/server/wazuh-1/ready 21600; }
-
-s_tls() {
-  ensure_node_cert
-  install -d -o vector -g vector -m 750 /etc/vector/tls
-  install -o vector -g vector -m 640 "$SIEM_TLS/node-chain.crt" /etc/vector/tls/node.crt
-  install -o vector -g vector -m 640 "$SIEM_TLS/node.key" /etc/vector/tls/node.key
-  install -o vector -g vector -m 644 "$SIEM_TLS/ca.crt" /etc/vector/tls/ca.crt
+s_wait_manager() {
+  # Kafka path: only the queue is needed; direct path: the managers (cluster's own or existing)
+  if [[ "$(log_path)" == kafka ]]; then return 0; fi
+  role_available wazuh-server && ! ext_on wazuh && kv_wait wazuh/server/wazuh-1/ready 21600 >/dev/null
+  return 0
 }
+
+s_tls() { vector_tls; }
 
 # haproxy_cfg MY_ORDINAL < "ordinal name ip status" lines: one manager per forwarder (spread by ordinal), the
 # others as health-checked backups. Vector keeps one long TCP connection, so this spreads the forwarders over the
@@ -77,8 +76,12 @@ frontend wazuh_syslog
   default_backend wazuh_managers
 backend wazuh_managers
 CFG
+  # With 3 or more managers the master (wazuh-1: enrollment, API, cloud modules) is only a backup, so the
+  # forwarders' load lands on the workers; with 1 or 2 managers every manager takes forwarder traffic.
+  local first=1 pool="$n"
+  (( n >= 3 )) && { first=2; pool=$(( n - 1 )); }
   while read -r ord _ ip _; do
-    if (( (ord - 1) % n == (me - 1) % n )); then
+    if (( ord >= first && (ord - first) % pool == (me - 1) % pool )); then
       echo "  server wazuh-$ord $ip:514 check inter 5s fall 3 rise 2"
     else
       echo "  server wazuh-$ord $ip:514 check inter 5s fall 3 rise 2 backup"
@@ -87,12 +90,19 @@ CFG
 }
 
 s_haproxy() {
+  [[ "$(log_path)" == direct ]] || { echo "Kafka path: the managers read the queue, no HAProxy needed"; return 0; }
   [[ -n "$(peers wazuh-server)" ]] || die "No Wazuh manager registered yet"
   local nm nf eps avg
-  nm="$(peers wazuh-server | grep -c .)"; nf="$(planned_count log-pipeline)"; (( nf > nm )) || nf="$nm"
+  nm="$(peers wazuh-server | grep -c .)"; nf="$(planned_count log-pipeline)"
   eps="$(plan_opt forwarder_max_eps)"; avg="$(plan_opt avg_event_bytes)"; avg="${avg:-300}"
-  # auto: 4000 events/s per manager (a 4 vCPU manager analyses ~6,500/s; the rest is left for agents)
-  [[ -z "$eps" || "$eps" == 0 ]] && eps=$(( 4000 * nm / nf ))
+  # auto: 4000 events/s per manager taking forwarder traffic (a 4 vCPU manager analyses ~6,500/s)
+  # Each forwarder sends to one primary manager (see haproxy_cfg); forwarders that share a manager share its
+  # 4000 events/s. Plan at least as many forwarders as managers taking forwarder traffic to use them all.
+  local pm="$nm" me k share=0; (( nm >= 3 )) && pm=$(( nm - 1 ))
+  me="$(role_ordinal log-pipeline)"
+  for ((k = 1; k <= nf; k++)); do (( (k - 1) % pm == (me - 1) % pm )) && share=$(( share + 1 )); done
+  (( share > 0 )) || share=1
+  [[ -z "$eps" || "$eps" == 0 ]] && eps=$(( 4000 / share ))
   peers wazuh-server | haproxy_cfg "$(role_ordinal log-pipeline)" "$(( eps * avg ))" >/etc/haproxy/haproxy.cfg
   note "Forwarder sends at most $eps events/s (~$(( eps * avg / 1000 )) kB/s) to the managers; the rest waits in the buffer"
   haproxy -c -f /etc/haproxy/haproxy.cfg
@@ -121,6 +131,8 @@ api:
   enabled: true
   address: 127.0.0.1:8686
 sources:
+  vector_metrics:
+    type: internal_metrics
   syslog_tls:
     type: socket
     mode: tcp
@@ -182,40 +194,47 @@ YAML
 YAML
     [[ "${SIEM_EXT_KAFKA_TLS:-yes}" == no ]] || tls_yaml "    "
   fi
+  # Kafka path: this forwarder only fills the queue; the managers read it themselves (wazuh-server role)
   to_managers="$(IFS=,; echo "${inputs[*]}")"
-  if [[ "$path" == kafka ]]; then
-    to_managers="kafka_in"
-    cat <<YAML
-  kafka_in:
-    type: kafka
-    bootstrap_servers: "$kafka_bs"
-    group_id: siem-vector
-    topics: ["siem-logs"]
-    auto_offset_reset: earliest
-    decoding:
-      codec: bytes
-$(tls_yaml "    ")
+  # Count events per sending host (the socket sources record the peer address in "host"), so Prometheus can
+  # warn when a source that used to send goes silent
+  cat <<YAML
+transforms:
+  per_peer:
+    type: log_to_metric
+    inputs: [$(IFS=,; echo "${inputs[*]}")]
+    metrics:
+      - type: counter
+        field: message
+        name: siem_events_by_peer_total
+        tags:
+          peer: "{{ host }}"
 YAML
-  fi
   echo "sinks:"
+  cat <<YAML
+  prometheus:
+    type: prometheus_exporter
+    inputs: [vector_metrics, per_peer]
+    address: 0.0.0.0:9598
+YAML
   if [[ "$path" == kafka ]]; then
     cat <<YAML
   to_kafka:
     type: kafka
     inputs: [$(IFS=,; echo "${inputs[*]}")]
     bootstrap_servers: "$kafka_bs"
-    topic: siem-logs
+    topic: "$(kafka_topic)"
     compression: zstd
     encoding:
       codec: text
     librdkafka_options:
       acks: all
       enable.idempotence: "true"
-$(tls_yaml "    ")
+$(kafka_auth_yaml "    ")
 $(buffer_yaml "    " "$gb")
 YAML
   fi
-  cat <<YAML
+  [[ "$path" == kafka ]] || cat <<YAML
   to_managers:
     type: socket
     mode: tcp
@@ -228,7 +247,7 @@ YAML
 $(buffer_yaml "    " "$gb")
 YAML
   if [[ "$s3" == 1 ]]; then
-    # Archive once: from the Kafka consumers (each message reaches one forwarder), or from the inputs
+    # Archive once, at the forwarder that received the event
     cat <<YAML
   archive:
     type: aws_s3
@@ -238,6 +257,8 @@ YAML
     region: "\${SIEM_ARCHIVE_S3_REGION}"
     key_prefix: "archive/%Y/%m/%d/"
     compression: gzip
+    tls:
+      ca_file: /etc/vector/tls/ca.crt
     encoding:
       codec: text
 $(buffer_yaml "    " "$gb")
@@ -248,13 +269,24 @@ YAML
 s_config() {
   local path kafka_bs s3=0 srcs=() s gb
   path="$(log_path)"
-  kafka_bs="$(peers kafka | awk '{printf "%s%s:9092", (NR>1?",":""), $3}')"
+  if [[ "$(log_path)" == kafka ]]; then kafka_client_prepare; kafka_bs="$(kafka_servers)"; fi
   gb="$(plan_opt vector_buffer_gb)"; gb="${gb:-20}"
   for s in syslog-plain http kafka-external; do has_source "$s" && srcs+=("$s"); done
+  # Falcosidekick (Kubernetes) speaks plain syslog only: open 5514 when the plan has a k8s role, so Falco
+  # events go through the queue as well
+  if [[ "$(planned_count k8s)" != 0 && " ${srcs[*]} " != *" syslog-plain "* ]]; then srcs+=(syslog-plain); fi
   if [[ -n "${SIEM_ARCHIVE_S3_BUCKET:-}" ]]; then
     printf 'SIEM_ARCHIVE_S3_ENDPOINT=%q\nSIEM_ARCHIVE_S3_BUCKET=%q\nSIEM_ARCHIVE_S3_REGION=%q\nAWS_ACCESS_KEY_ID=%q\nAWS_SECRET_ACCESS_KEY=%q\n' \
       "${SIEM_ARCHIVE_S3_ENDPOINT:-}" "$SIEM_ARCHIVE_S3_BUCKET" "${SIEM_ARCHIVE_S3_REGION:-us-east-1}" \
       "${SIEM_ARCHIVE_S3_KEY:-}" "${SIEM_ARCHIVE_S3_SECRET:-}" >/tmp/s3.env
+    secret_put log-pipeline/archive_s3.env /tmp/s3.env; rm -f /tmp/s3.env
+  fi
+  # Default archive target: the cluster's own SeaweedFS (bucket siem-archive, Object Lock), unless S3 was given
+  if ! secret_get log-pipeline/archive_s3.env >/dev/null 2>&1 && [[ "$(planned_count object-store)" != 0 ]]; then
+    note "Waiting for the object storage (object-store nodes) to create its buckets"
+    local ep; ep="$(kv_wait object-store/endpoint 21600)" || die "The object storage never became ready"
+    printf 'SIEM_ARCHIVE_S3_ENDPOINT=%q\nSIEM_ARCHIVE_S3_BUCKET=siem-archive\nSIEM_ARCHIVE_S3_REGION=us-east-1\nAWS_ACCESS_KEY_ID=%q\nAWS_SECRET_ACCESS_KEY=%q\n' \
+      "$ep" "$(need_secret object-store/s3_access_key)" "$(need_secret object-store/s3_secret_key)" >/tmp/s3.env
     secret_put log-pipeline/archive_s3.env /tmp/s3.env; rm -f /tmp/s3.env
   fi
   if secret_get log-pipeline/archive_s3.env >/etc/default/vector.s3 2>/dev/null; then
@@ -262,6 +294,7 @@ s_config() {
     grep -q SIEM_ARCHIVE_S3_BUCKET /etc/default/vector 2>/dev/null || cat /etc/default/vector.s3 >>/etc/default/vector
   else
     rm -f /etc/default/vector.s3
+    report warn "No raw log archive: add the object-store role (SeaweedFS) or give SIEM_ARCHIVE_S3_*; logs then live only in Kafka (7 days) and the indexer"
   fi
   if has_source http; then
     env_set /etc/default/vector SIEM_HTTP_PASSWORD "$(need_secret log-pipeline/http_password 32)"
@@ -270,8 +303,8 @@ s_config() {
   install -d -o vector -g vector -m 750 /var/lib/vector
   vector_yaml "$path" "$kafka_bs" "$s3" "$gb" "${srcs[@]}" >"$VCFG"
   chown root:vector "$VCFG"; chmod 640 "$VCFG"
-  vector validate --no-environment "$VCFG"
-  publish_fact vector_inputs "$(my_ip): syslog mTLS 6514$(has_source syslog-plain && echo ', syslog 5514 udp/tcp')$(has_source http && echo ', HTTPS 8088 (user siem, password in secrets/log-pipeline/http_password)'); path: $path"
+  vector_validate "$VCFG"
+  publish_fact vector_inputs "$(my_ip): syslog mTLS 6514$([[ " ${srcs[*]} " == *" syslog-plain "* ]] && echo ', syslog 5514 udp/tcp')$(has_source http && echo ', HTTPS 8088 (user siem, password in secrets/log-pipeline/http_password)'); path: $path"
 }
 
 s_service() {
@@ -298,10 +331,12 @@ any_manager_up() {
 role_health() {
   emit_e2e
   hc_svc vector
-  hc_svc haproxy
   hc_port 6514
   hc_http "Vector API reports healthy" http://127.0.0.1:8686/health
-  hc "at least one Wazuh manager reachable on 514/tcp" any_manager_up
+  if [[ "$(log_path)" == direct ]]; then
+    hc_svc haproxy
+    hc "at least one Wazuh manager reachable on 514/tcp" any_manager_up
+  fi
   if [[ "$(log_path)" == kafka ]]; then
     local b; b="$(peers kafka | awk 'NR==1{print $3}')"
     hc "Kafka broker $b:9092 reachable for siem-logs" timeout 5 bash -c "</dev/tcp/$b/9092"

@@ -27,7 +27,7 @@ s_env() {
   env_secret_if "$env" REDIS_PASSWORD misp/redis_password 32
 }
 s_start() {
-  (cd "$D" && docker compose pull -q && docker compose up -d)
+  compose_service misp "$D"
   wait_http https://127.0.0.1/users/login 1200 -k || die "MISP did not answer after 20 minutes"
   publish_fact misp_url "https://$(my_ip)/ (admin@...local, secrets/misp/admin_password)"
   kv_put integration/misp_url "https://$(my_ip)"

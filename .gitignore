@@ -22,3 +22,8 @@ venv/
 .task-notes/
 *.enc
 exports/
+
+# web console build output
+ui/node_modules/
+ui/.next/
+ui/next-env.d.ts

@@ -12,8 +12,8 @@ s_fetch() {
   publish_fact ciso_assistant_tag "$tag"
 }
 s_start() {
-  (cd "$D" && CISO_ASSISTANT_URL="https://$(my_ip):8443" docker compose pull -q \
-     && CISO_ASSISTANT_URL="https://$(my_ip):8443" docker compose up -d)
+  env_set "$D/.env" CISO_ASSISTANT_URL "https://$(my_ip):8443"
+  compose_service ciso-assistant "$D"
   wait_http https://127.0.0.1:8443/ 900 -k || die "CISO Assistant did not answer after 15 minutes"
 }
 s_superuser() {

@@ -3,6 +3,43 @@
 All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses [Semantic Versioning](https://semver.org/).
 
+## [0.2.0] - 2026-12-22
+
+### Added
+- Staged setup wizard (web console and `siemctl design`): Wazuh core, log queue, high availability, modules.
+  Stages lock in order; unlocking one unlocks the later ones. Presets only pre-fill counts. Nodes cannot
+  register before the plan is applied.
+- Packages Minimal (smallest complete SIEM), Full and Custom, with the exact tool list per category, automatic
+  dependencies, and a machine / vCPU / RAM / disk estimate (`siemctl tools --package`).
+- Brownfield: "already have it?" for Wazuh, Kafka, S3, Prometheus, MISP, DFIR-IRIS, Shuffle, Keycloak and OpenBao,
+  with connection checks and generated settings for the existing side; secrets go to the vault.
+- Every log through Kafka in every tier: forwarders write to `siem-logs`, a Vector consumer on each manager writes
+  a spool file that Wazuh reads at a capped rate. New role `wazuh-queue-consumer` for existing managers.
+- SeaweedFS object storage role (S3 with Object Lock) for the raw archive and the indexer snapshots.
+- Backup forwarder per log source, alerts on queue lag and silent log sources.
+- Remote install over SSH (console and `siemctl remote`): host key pinning, credentials in memory only, one-time
+  install password per machine, batches, retry, resume, audit log, confirmation dialogs.
+- Optional nftables allow-list built from the topology (`--firewall`, default off) that cannot cut SSH.
+- Topology map in the console and as a self-contained SVG in the report and the handover package.
+- Safe decommission: checks, encrypted handover package, copy to OpenBao, wipe; new agents enroll afterwards.
+- New web console: Next.js server rendering, Tailwind CSS, shadcn/ui, responsive, dark and light themes,
+  CSRF double-submit protection, Content-Security-Policy.
+- Tool names, purposes and categories in exported scripts and in `siemctl tools`.
+- Services hardened for restarts and reboots (systemd restart policies, Docker live restore, log rotation).
+- Tests: wizard API, export matrix, remote install, firewall, service resilience, pipeline load and failures,
+  certificate rejection, brownfield checks, decommission with a new agent enrollment.
+
+### Changed
+- CIS hardening is on by default (`[Y/n]`) on every node and on the bootstrap host.
+- `large` preset: 6 Wazuh managers (was 4). Default per-manager rate cap 4,500 events/s (70 % of the measured
+  ceiling of a 4 vCPU manager); Wazuh logcollector queue 220,000 and `only-future-events no`.
+- Supported node systems: Ubuntu 22.04, Ubuntu 24.04, Debian 12 (x86_64).
+- Internal HTTP calls (connection checks, OpenBao handover, S3 setup, IRIS integration) never go through an
+  HTTP(S) proxy set in the environment. Connection checks accept private CAs without the key usage extension.
+
+### Removed
+- HAProxy in front of the managers on the queued path, and the old static dashboard.
+
 ## [0.1.0] - 2026-12-21
 
 ### Added

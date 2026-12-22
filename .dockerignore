@@ -8,3 +8,5 @@ tests
 *.enc
 *.pem
 *.key
+ui/node_modules
+ui/.next

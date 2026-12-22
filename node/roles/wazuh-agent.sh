@@ -5,6 +5,7 @@ STEPS=(wait_manager repo install e2e_source localfiles)
 OSSEC=/var/ossec
 
 s_wait_manager() {
+  if ext_on wazuh; then echo "Existing Wazuh: $(ext_get wazuh manager_hosts)"; return 0; fi
   note "Waiting for the Wazuh manager master"
   kv_wait wazuh/server/wazuh-1/ready 21600 >/dev/null
 }
@@ -19,18 +20,33 @@ s_repo() {
 # Every agent gets all managers (automatic failover), starting at a different one per host so agents spread
 # evenly across the managers without a load balancer.
 managers() {
+  if ext_on wazuh; then
+    ext_get wazuh manager_hosts | tr ',' '\n' | awk -v h="$(hostname -s | cksum | cut -d' ' -f1)" \
+      'NF{ip[++n]=$1} END {if (!n) exit; s=h%n; for (i=0; i<n; i++) printf "%s%s", (i ? "," : ""), ip[(s+i)%n+1]}'
+    return 0
+  fi
   peers wazuh-server | awk -v h="$(hostname -s | cksum | cut -d' ' -f1)" \
     '{ip[NR]=$3} END {n=NR; if (!n) exit; s=h%n; for (i=0; i<n; i++) printf "%s%s", (i ? "," : ""), ip[(s+i)%n+1]}'
 }
-master_ip() { peers wazuh-server | awk '$1==1{print $3}'; }
+master_ip() {
+  if ext_on wazuh; then ext_get wazuh manager_hosts | cut -d, -f1; return 0; fi
+  peers wazuh-server | awk '$1==1{print $3}'
+}
 
 s_install() {
   ensure_node_cert   # brings the cluster CA, used to verify the manager during enrollment
   local ca=/usr/local/share/siem-installer/cluster-ca.pem   # public certificate, readable by the agent
-  install -D -m 644 "$SIEM_TLS/ca.crt" "$ca"
+  if ext_on wazuh; then
+    # Existing Wazuh: verify its managers with the CA the operator gave, if any
+    if [[ -n "$(ext_get wazuh ca_pem)" ]]; then ext_get wazuh ca_pem | install -D -m 644 /dev/stdin "$ca"
+    else report warn "No Wazuh root CA given for the existing managers: enrollment cannot verify the manager certificate"; ca=""; fi
+  else
+    install -D -m 644 "$SIEM_TLS/ca.crt" "$ca"
+  fi
   if pkg_installed wazuh-agent; then echo "Agent already installed"; else
     local pw mgrs master
-    pw="$(need_secret common/wazuh_enrollment_password)"
+    if ext_on wazuh; then pw="$(secret_get external/wazuh/enrollment_password 2>/dev/null || true)"
+    else pw="$(need_secret common/wazuh_enrollment_password)"; fi
     mgrs="$(managers)"; master="$(master_ip)"
     [[ -n "$mgrs" && -n "$master" ]] || die "No Wazuh manager address yet"
     WAZUH_MANAGER="$mgrs" WAZUH_REGISTRATION_SERVER="$master" WAZUH_REGISTRATION_PASSWORD="$pw" \
@@ -39,7 +55,7 @@ s_install() {
     apt-mark hold wazuh-agent
   fi
   # Make sure the agent verifies the manager certificate (older packages ignore WAZUH_REGISTRATION_CA)
-  if ! grep -q '<server_ca_path>' "$OSSEC/etc/ossec.conf"; then
+  if [[ -n "$ca" ]] && ! grep -q '<server_ca_path>' "$OSSEC/etc/ossec.conf"; then
     python3 - "$OSSEC/etc/ossec.conf" "$ca" <<'PY'
 import sys
 p, ca = sys.argv[1], sys.argv[2]
@@ -69,6 +85,22 @@ s_localfiles() {
   local conf="$OSSEC/etc/ossec.conf"
   # Remove the block previously added by the installer, then rewrite it from agent.d
   sed -i '/<!-- siem-installer:agent.d BEGIN -->/,/<!-- siem-installer:agent.d END -->/d' "$conf"
+  # Queue mode: drop the agent's default system log readers (rsyslog ships the same lines through the queue);
+  # file integrity, configuration checks, inventory, commands and active response stay with the agent.
+  if has_role log-shipper; then
+    python3 - "$conf" <<'PY'
+import re, sys
+p = sys.argv[1]; s = open(p).read()
+def keep(m):
+    b = m.group(0)
+    loc = re.search(r"<location>([^<]+)</location>", b)
+    loc = loc.group(1).strip() if loc else ""
+    return "" if loc in ("journald", "/var/log/syslog", "/var/log/auth.log", "/var/log/messages",
+                         "/var/log/secure", "/var/log/kern.log") else b
+s = re.sub(r"[ \t]*<localfile>.*?</localfile>\n?", keep, s, flags=re.S)
+open(p, "w").write(s)
+PY
+  fi
   # Agent buffer: a large queue rides out manager restarts; busy log producers (network sensor, DNS, mail)
   # may send up to 1000 events/s (the Wazuh maximum), the others keep the default 500 to protect the managers.
   local eps; eps="$(plan_opt agent_eps)"
@@ -80,7 +112,8 @@ s_localfiles() {
     echo "<!-- siem-installer:agent.d BEGIN -->"
     echo "<ossec_config>"
     printf '  <client_buffer>\n    <disabled>no</disabled>\n    <queue_size>50000</queue_size>\n    <events_per_second>%s</events_per_second>\n  </client_buffer>\n' "$eps"
-    if compgen -G "$SIEM_ETC/agent.d/*.xml" >/dev/null; then cat "$SIEM_ETC"/agent.d/*.xml; fi
+    # Log lines go through the queue when this node has the log shipper; the agent then reads no log file
+    if ! has_role log-shipper && compgen -G "$SIEM_ETC/agent.d/*.xml" >/dev/null; then cat "$SIEM_ETC"/agent.d/*.xml; fi
     echo "</ossec_config>"
     echo "<!-- siem-installer:agent.d END -->"
   } >>"$conf"
@@ -98,5 +131,7 @@ role_health() {
   emit_e2e
   hc_svc wazuh-agent
   hc "agent connected to the manager" grep -q "status='connected'" "$OSSEC/var/run/wazuh-agentd.state"
-  hc "agent verifies the manager certificate on enrollment" grep -q '<server_ca_path>' "$OSSEC/etc/ossec.conf"
+  if ! ext_on wazuh || [[ -n "$(ext_get wazuh ca_pem)" ]]; then
+    hc "agent verifies the manager certificate on enrollment" grep -q '<server_ca_path>' "$OSSEC/etc/ossec.conf"
+  fi
 }

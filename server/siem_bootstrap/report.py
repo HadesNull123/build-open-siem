@@ -144,13 +144,17 @@ def build_markdown(state: dict, inventory: dict, facts: dict, redact) -> str:
     return "\n".join(out) + "\n"
 
 
-def build_html(md: str, title: str) -> str:
-    """Self-contained HTML: tables and lists converted from simple Markdown; diagram drawn by Mermaid."""
+def build_html(md: str, title: str, map_svg: str = "") -> str:
+    """Self-contained HTML (no script, no CDN): tables and lists converted from simple Markdown; the diagram is
+    the topology map as inline SVG (the Markdown keeps a Mermaid block for viewers that render it)."""
     body, in_table, in_code, code = [], False, False, []
     for line in md.splitlines():
         if line.startswith("```"):
             if in_code:
-                body.append('<pre class="mermaid">' + html.escape("\n".join(code)) + "</pre>")
+                if map_svg:
+                    body.append('<div class="map">' + map_svg + "</div>")
+                else:
+                    body.append("<pre>" + html.escape("\n".join(code)) + "</pre>")
                 code, in_code = [], False
             else:
                 in_code = True
@@ -188,8 +192,7 @@ def build_html(md: str, title: str) -> str:
 <style>body{{font:14px/1.5 system-ui,sans-serif;max-width:1100px;margin:24px auto;padding:0 16px;color:#1f2328}}
 table{{border-collapse:collapse;width:100%;margin:8px 0 16px}}th,td{{border:1px solid #d0d7de;padding:5px 8px;text-align:left;vertical-align:top}}
 th{{background:#f6f8fa}}code{{background:#f6f8fa;padding:1px 4px;border-radius:4px}}h2{{border-bottom:1px solid #d0d7de;padding-bottom:4px;margin-top:28px}}
-pre.mermaid{{background:#fff;border:1px solid #d0d7de;padding:8px}}</style>
-<script type="module">import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs";mermaid.initialize({{startOnLoad:true}});</script>
+pre{{background:#f6f8fa;border:1px solid #d0d7de;padding:8px;overflow:auto}}.map{{overflow:auto;border:1px solid #d0d7de;border-radius:8px}}</style>
 </head><body>{"".join(body)}</body></html>"""
 
 
@@ -207,7 +210,8 @@ def generate(app) -> tuple[str, str]:
     facts = {r["key"]: r["value"] for r in db.q(
         "SELECT key,value FROM kv WHERE key LIKE 'inventory/%' OR key LIKE 'hardening/%'")}
     md = build_markdown(st, inv, facts, db.redact)
-    return md, build_html(md, f"SIEM {st.get('cluster_name')} report")
+    from . import topology
+    return md, build_html(md, f"SIEM {st.get('cluster_name')} report", topology.svg(topology.build(app)))
 
 
 def to_json(state: dict) -> str:

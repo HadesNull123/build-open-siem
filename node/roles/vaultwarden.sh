@@ -30,7 +30,7 @@ services:
 YAML
 }
 s_start() {
-  (cd "$D" && docker compose pull -q && docker compose up -d)
+  compose_service vaultwarden "$D"
   wait_http "https://127.0.0.1:8447/alive" 300 -k || die "Vaultwarden did not answer"
   publish_fact vaultwarden_url "https://$(my_ip):8447/ (the /admin page uses secrets/vaultwarden/admin_token)"
 }

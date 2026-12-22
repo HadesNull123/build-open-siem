@@ -19,7 +19,7 @@ s_env() {
   env_set "$env" DD_TLS_PORT 8446
 }
 s_start() {
-  (cd "$D" && docker compose pull -q && docker compose up -d)
+  compose_service defectdojo "$D"
   wait_http http://127.0.0.1:8080/login 1800 || die "DefectDojo did not answer after 30 minutes"
   publish_fact defectdojo_url "http://$(my_ip):8080/ (user admin, secrets/defectdojo/admin_password)"
 }

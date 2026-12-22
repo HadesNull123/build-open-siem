@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """siemctl: admin tool for the bootstrap server.
 
-  siemctl init      Create the CA, install password, web accounts and cluster plan
+  siemctl init      Create the CA, install password, web accounts and cluster plan (or leave it to the wizard)
+  siemctl tools     List every tool by category, with what each package installs
+  siemctl design    Setup wizard on the command line: stages, packages, existing components, apply
+  siemctl remote    Install nodes over SSH from the bootstrap server (host key check, batch, resume)
   siemctl serve     Run the API + progress web UI (HTTPS)
   siemctl unlock    Unlock a server that is waiting for the vault passphrase (Docker)
   siemctl status    Show progress on the command line
@@ -9,28 +12,28 @@
   siemctl reset-password install|admin|viewer   Change the install password or a web password
   siemctl export-scripts  Export install scripts: per tool, combined, or all-in-one
   siemctl export    Export the encrypted handover package (secrets, CA, inventory, event log)
-  siemctl wipe      Erase all bootstrap data after the handover has been exported
+  siemctl map       Save the topology map as SVG
+  siemctl decommission check|package|openbao|wipe   Remove the bootstrap server safely, step by step
+  siemctl wipe      Erase all bootstrap data after the handover has been exported (offline)
 """
 from __future__ import annotations
 
 import argparse
 import getpass
-import io
 import json
 import os
 import shutil
 import socket
 import sys
-import tarfile
 import time
 from pathlib import Path
 from urllib.parse import urlparse
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from siem_bootstrap import pki  # noqa: E402
-from siem_bootstrap.config import (DATA_DIR, DEFAULT_OPTIONS, PRESETS, ROLE_BY_ID,  # noqa: E402
-                                   ROLES)
+from siem_bootstrap import design as wizard, pki  # noqa: E402
+from siem_bootstrap.config import (DATA_DIR, DEFAULT_OPTIONS, EXISTING, PACKAGES, PRESETS,  # noqa: E402
+                                   ROLE_BY_ID)
 from siem_bootstrap.db import DB  # noqa: E402
 from siem_bootstrap import vault  # noqa: E402
 
@@ -93,22 +96,27 @@ def cmd_init(a: argparse.Namespace) -> None:
         sys.exit("The URL must look like https://IP-or-name:port")
     name = a.name or (ask("Cluster name", "siem") if interactive else "siem")
 
+    design = None
     if a.plan:
         plan = json.loads(Path(a.plan).read_text())
         plan.setdefault("roles", {})
     else:
-        preset = a.preset or (ask(f"Plan preset ({'/'.join(PRESETS)})", "small") if interactive else "small")
+        preset = a.preset or (ask(f"Size tier ({'/'.join(PRESETS)})", "small") if interactive else "small")
         if preset not in PRESETS:
             sys.exit(f"Unknown preset: {preset}")
-        roles = dict(PRESETS[preset])
-        if interactive:
-            print("\nNumber of machines per role (Enter keeps the default, 0 removes the role):")
-            for r in ROLES:
-                if r.get("test_only") or r["id"] == "wazuh-agent":
-                    continue
-                v = ask(f"  {r['id']:16s} {r['title']}", str(roles.get(r["id"], 0)))
-                roles[r["id"]] = int(v)
-        plan = {"roles": {k: v for k, v in roles.items() if v > 0}, "preset": preset}
+        package = a.package or (ask(f"Package ({'/'.join(PACKAGES)})", "minimal") if interactive else "minimal")
+        if package not in PACKAGES:
+            sys.exit(f"Unknown package: {package}")
+        use_wizard = a.wizard or (interactive and ask("Finish the plan in the setup wizard (web UI or 'siemctl design') (Y/n)",
+                                                      "y").lower().startswith("y"))
+        design = wizard.new_design(preset, package)
+        tp = wizard.to_plan(design)
+        plan = {"roles": tp["roles"], "open_roles": tp["open_roles"], "preset": preset, "tier": preset,
+                "package": package}
+        if not use_wizard:
+            design = wizard.from_plan(plan, preset)
+            design["package"] = package
+        print_tools(design)
     opts = dict(DEFAULT_OPTIONS)
     opts.update(plan.get("options", {}))
     if a.test_mode:
@@ -161,6 +169,8 @@ def cmd_init(a: argparse.Namespace) -> None:
     db.meta_set("ca_fingerprint", pki.cert_fingerprint(ca_crt))
     # Secret shared by every node: the Wazuh agent enrollment password
     db.secret_put("common/wazuh_enrollment_password", pki.gen_password(32).encode(), "bootstrap")
+    if design is not None:
+        db.meta_set("design", design)
     db.event("info", f"Cluster {name} initialised, plan: {json.dumps(plan['roles'], ensure_ascii=False)}")
 
     from siem_bootstrap.app import install_commands
@@ -168,6 +178,10 @@ def cmd_init(a: argparse.Namespace) -> None:
     print("\n" + "=" * 72)
     print(f"Cluster '{name}' initialised in {data}")
     print(f"Plan: {json.dumps(plan['roles'], ensure_ascii=False)}")
+    if design is not None and not design.get("applied_at"):
+        print("\nSETUP WIZARD: sign in to the web UI (or use 'siemctl design') and lock each stage in order:")
+        print("    1. Wazuh core  2. Log queue and archive  3. High availability  4. Modules, then apply.")
+        print("    Nodes can register once the plan is applied.")
     print(f"\nINSTALL PASSWORD (typed on each node during install, shown only once, expires in {a.token_ttl_hours} hours):")
     print(f"    {install_pw}")
     print("\nWEB UI (shown only once, the server keeps only hashes):")
@@ -204,11 +218,29 @@ def cmd_serve(a: argparse.Namespace) -> None:
         app = create_app(data, passphrase=passphrase)
     except ValueError as e:
         sys.exit(str(e))
+    ui = start_console(data, port)
     print(f"Bootstrap server running at {plan['bootstrap_url']} (listening on {a.host}:{port})")
     uvicorn.run(app, host=a.host, port=port, ssl_certfile=str(data / "pki" / "server.crt"),
                 ssl_keyfile=str(data / "pki" / "server.key.enc"), ssl_keyfile_password=passphrase,
                 log_level=a.log_level,
                 proxy_headers=False, server_header=False)
+    if ui:
+        ui.terminate()
+
+
+def start_console(data: Path, port: int):
+    """Start the Next.js web console on 127.0.0.1:3000 (server-side rendering). It reads the API of this server
+    over HTTPS on the loopback, verified with the cluster CA. Returns the process, or None when not installed."""
+    import subprocess
+    ui_dir = Path(os.environ.get("SIEM_UI_DIR", "/opt/build-open-siem/ui"))
+    server_js = ui_dir / "server.js"
+    if not server_js.exists():
+        print(f"Web console not installed ({server_js} missing): the API and siemctl still work.", flush=True)
+        return None
+    env = {k: v for k, v in os.environ.items() if not k.startswith("SIEM_VAULT")}
+    env.update({"HOSTNAME": "127.0.0.1", "PORT": "3000", "NODE_ENV": "production", "NEXT_TELEMETRY_DISABLED": "1",
+                "SIEM_API_URL": f"https://127.0.0.1:{port}", "NODE_EXTRA_CA_CERTS": str(data / "pki" / "ca.crt")})
+    return subprocess.Popen(["node", str(server_js)], cwd=str(ui_dir), env=env, stdin=subprocess.DEVNULL)
 
 
 def cmd_unlock(a: argparse.Namespace) -> None:
@@ -300,100 +332,89 @@ def _passphrase(a: argparse.Namespace) -> str:
     return p1
 
 
-def openssl_enc(data: bytes, passphrase: str, iterations: int = 600000) -> bytes:
-    """Encrypts exactly like 'openssl enc -aes-256-cbc -pbkdf2 -iter 600000 -salt' (openssl can decrypt it),
-    without needing the openssl command on the server."""
-    from cryptography.hazmat.primitives import hashes, padding
-    from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
-    from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
-    salt = os.urandom(8)
-    km = PBKDF2HMAC(hashes.SHA256(), 48, salt, iterations).derive(passphrase.encode())
-    padder = padding.PKCS7(128).padder()
-    enc = Cipher(algorithms.AES(km[:32]), modes.CBC(km[32:])).encryptor()
-    return b"Salted__" + salt + enc.update(padder.update(data) + padder.finalize()) + enc.finalize()
-
-
 def cmd_export(a: argparse.Namespace) -> None:
+    """Offline export of the encrypted handover package (the server does not need to run)."""
+    from siem_bootstrap import handover, report
     data = Path(a.data)
-    app, st = _state(data, vault_passphrase(a))
+    vp = vault_passphrase(a)
+    app, st = _state(data, vp)
     if st["state"] != "COMPLETE" and not a.force:
         sys.exit(f"The cluster is not complete (state {st['state']}). Use --force to export anyway.")
-    db: DB = app.state.db
-    passphrase = _passphrase(a)
-    buf = io.BytesIO()
-
-    def add(tar: tarfile.TarFile, name: str, content: bytes) -> None:
-        ti = tarfile.TarInfo(name)
-        ti.size, ti.mtime, ti.mode = len(content), int(time.time()), 0o600
-        tar.addfile(ti, io.BytesIO(content))
-
-    inv = app.state.build_inventory()
-    with tarfile.open(fileobj=buf, mode="w:gz") as tar:
-        root = f"siem-handover-{st['cluster_name']}"
-        add(tar, f"{root}/inventory.json", json.dumps(inv, indent=2, ensure_ascii=False).encode())
-        add(tar, f"{root}/state.json", json.dumps(st, indent=2, ensure_ascii=False, default=str).encode())
-        add(tar, f"{root}/plan.json", (data / "plan.json").read_bytes())
-        lines = []
-        for e in db.q("SELECT e.*, n.hostname FROM events e LEFT JOIN nodes n ON n.id=e.node_id ORDER BY e.id"):
-            ts = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(e["ts"]))
-            lines.append(f"{ts} [{e['level']}] {e['hostname'] or '-'} {e['role'] or '-'} "
-                         f"{e['step'] or '-'}: {e['message']}")
-        add(tar, f"{root}/events.log", ("\n".join(lines) + "\n").encode())
-        for s in db.q("SELECT name, value FROM secrets ORDER BY name"):
-            add(tar, f"{root}/secrets/{s['name']}", bytes(s["value"]))
-        add(tar, f"{root}/pki/ca.crt", (data / "pki" / "ca.crt").read_bytes())
-        add(tar, f"{root}/pki/ca.key.enc", (data / "pki" / "ca.key.enc").read_bytes())
-        certs = "".join(f"# node {c['node_id']} {c['common_name']}\n{c['cert_pem']}"
-                        for c in db.q("SELECT * FROM certs ORDER BY id"))
-        add(tar, f"{root}/pki/issued-certs.pem", certs.encode())
-        add(tar, f"{root}/README-HANDOVER.txt", HANDOVER_README.encode())
-        from siem_bootstrap import report
-        md, page = report.generate(app)
-        add(tar, f"{root}/deployment-report.md", md.encode())
-        add(tar, f"{root}/deployment-report.html", page.encode())
+    ca_key = pki.decrypt_key_pem((data / "pki" / "ca.key.enc").read_bytes(), vp)
     out = Path(a.out)
     out.parent.mkdir(parents=True, exist_ok=True)
-    write_secret_file(out, openssl_enc(buf.getvalue(), passphrase))
-    os.chmod(out, 0o600)
+    write_secret_file(out, handover.build_package(app, data, ca_key, _passphrase(a)))
+    del ca_key
+    inv = app.state.build_inventory()
     inv_path = out.with_name(out.name.replace(".tar.gz.enc", "") + "-inventory.json")
-    inv_path.write_text(json.dumps(inv, indent=2, ensure_ascii=False))
-    # The deployment report holds no secrets: keep it outside the encrypted package, readable right away
-    from siem_bootstrap import report
+    inv_path.write_text(json.dumps(inv, indent=2))
     md, page = report.generate(app)
     out.with_name(inv_path.name.replace("-inventory.json", "-report.md")).write_text(md)
     out.with_name(inv_path.name.replace("-inventory.json", "-report.html")).write_text(page)
-    db.event("ok", f"Handover package exported: {out.name}")
+    app.state.db.meta_set("handover_exported_at", time.time())
+    app.state.db.event("ok", f"Handover package exported: {out.name}")
     print(f"Inventory (no secrets): {inv_path}")
     print(f"Exported: {out}")
     print("Decrypt: openssl enc -d -aes-256-cbc -pbkdf2 -iter 600000 -in "
           f"{out.name} -out handover.tar.gz && tar xzf handover.tar.gz")
 
 
-HANDOVER_README = """SIEM CLUSTER HANDOVER PACKAGE
-======================
-inventory.json   Machines, roles, node names in the cluster, ports, public information.
-state.json       State and health check results at export time.
-events.log       The full install event log.
-secrets/         Every password and key generated by the installer:
-  common/wazuh_enrollment_password   Wazuh agent enrollment password
-  wazuh/wazuh-install-files.tar      Wazuh certificates and wazuh-passwords.txt (dashboard admin password)
-  openbao/init.json                  OpenBao UNSEAL KEYS + ROOT TOKEN: split among 3 people, then delete this copy
-  velociraptor/client.config.yaml    configuration to install Velociraptor clients
-  <role>/...                         admin passwords of each component
-pki/ca.key.enc   Internal CA key (encrypted with the vault passphrase): needed to issue more certificates. Keep offline.
+def cmd_decommission(a: argparse.Namespace) -> None:
+    """Guided removal of the bootstrap server, through the running server."""
+    d = server_api(a, "GET", "/ui/api/decommission")
+    for c in d["checks"]:
+        mark = "ok " if c["ok"] else ("-- " if not c["required"] else "NO ")
+        print(f"  [{mark}] {c['label']}" + (f"  ({c['detail']})" if c["detail"] else ""))
+    if a.action == "check":
+        sys.exit(0 if d["ready"] else 2)
+    if a.action == "openbao":
+        if not d["openbao"]:
+            sys.exit("No OpenBao in the plan (add the openbao role or describe an existing one in the wizard)")
+        confirm(a, f"Copy every secret and the CA key to {d['openbao']['addr']} under {d['openbao']['mount']}/siem/?")
+        r = server_api(a, "POST", "/ui/api/decommission/openbao", {"confirm": True})
+        print(f"Copied {r['items']} items to {r['path']} at {r['addr']}")
+    elif a.action == "package":
+        import base64
+        import ssl
+        import urllib.request
+        pw = _passphrase(a)
+        url = (a.server or os.environ.get("SIEM_SERVER") or "https://127.0.0.1:8443") + "/ui/api/decommission/package"
+        ctx = ssl.create_default_context()
+        ctx.load_verify_locations(str(Path(a.data) / "pki" / "ca.crt"))
+        ctx.check_hostname = False
+        user = a.admin_user or DB(Path(a.data) / "state.db").meta_get("admin_username")
+        apw = os.environ.get("SIEM_ADMIN_PASSWORD") or getattr(a, "_pw", None) or getpass.getpass(f"Password of {user}: ")
+        req = urllib.request.Request(url, method="POST", data=json.dumps({"passphrase": pw}).encode(), headers={
+            "Authorization": "Basic " + base64.b64encode(f"{user}:{apw}".encode()).decode(), "Content-Type": "application/json"})
+        with urllib.request.urlopen(req, context=ctx, timeout=300) as r:
+            out = Path(a.out)
+            write_secret_file(out, r.read())
+        print(f"Saved {out}. Keep it offline; it holds the CA key and every secret.")
+    elif a.action == "wipe":
+        if not d["ready"]:
+            print("Not every check passes.")
+            if not a.force:
+                sys.exit("Fix them first, or use --force")
+        name = d["cluster_name"]
+        if not a.yes:
+            if input(f"Type the cluster name '{name}' to wipe the bootstrap server for good: ").strip() != name:
+                sys.exit("Cancelled")
+        r = server_api(a, "POST", "/ui/api/decommission/wipe", {"cluster_name": name, "confirm": True, "force": a.force})
+        print(r["next"])
 
-Do this now:
- 1. Change the admin password of every web UI after the first login.
- 2. Split the OpenBao unseal keys among several people, revoke the root token after creating admin accounts.
- 3. Keep this package in encrypted offline storage, never on a machine in the cluster.
-"""
+
+def cmd_map(a: argparse.Namespace) -> None:
+    from siem_bootstrap import topology
+    t = server_api(a, "GET", "/ui/api/topology")
+    Path(a.out).write_text(topology.svg(t))
+    print(f"Wrote {a.out}")
 
 
 def cmd_export_scripts(a: argparse.Namespace) -> None:
     app, _ = _state(Path(a.data))
     data, name, _media = app.state.export_scripts(a.mode, a.roles or "", a.group or "", a.harden,
                                                   a.cis_level, a.deploy_mode, a.ship_logs, a.forwarder,
-                                                  a.versions, a.sources or "")
+                                                  a.versions, a.sources or "", a.firewall, a.admin_cidr or "")
     out = Path(a.out_dir) / name
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_bytes(data)
@@ -435,6 +456,270 @@ def cmd_wipe(a: argparse.Namespace) -> None:
     print(f"Deleted {data}. You can now shut down and delete the bootstrap server.")
 
 
+def print_tools(d: dict) -> None:
+    """The tools this design installs, grouped by category, with the machine estimate."""
+    print(f"\nPackage {PACKAGES[d['package']]['title']} ({d['tier']}): {PACKAGES[d['package']]['about']}")
+    for g in wizard.tool_list(d):
+        print(f"  {g['title']}")
+        for t in g["tools"]:
+            n = {"install": f"x{t['count']}", "existing": "existing", "on-hosts": "on hosts"}[t["mode"]]
+            print(f"    {t['label']:<44s} {n:>9s}  {t['desc']}")
+    e = wizard.estimate(d)
+    print(f"  Estimate: {e['count']} machines, {e['vcpu']} vCPU, {e['ram_gb']} GB RAM, {e['disk_gb']} GB disk")
+
+
+def cmd_tools(a: argparse.Namespace) -> None:
+    if a.package:
+        print_tools(wizard.new_design(a.tier, a.package))
+        return
+    for g in wizard.catalogue():
+        print(g["title"])
+        for t in g["tools"]:
+            marks = ("M" if t["minimal"] else " ") + ("H" if t["host_role"] else " ")
+            print(f"  [{marks}] {t['id']:<22s} {t['label']:<46s} {t['desc']}")
+            if t["needs_you"]:
+                print(f"         needs: {t['needs_you']}")
+    print("\nM = in the Minimal package   H = installed on machines you already have")
+
+
+# ------------------------------------------------------------------ talking to the running server
+def server_api(a: argparse.Namespace, method: str, path: str, body: dict | None = None) -> dict:
+    """Call the running bootstrap server as admin (HTTP Basic over HTTPS, verified with the cluster CA)."""
+    import base64
+    import ssl
+    import urllib.error
+    import urllib.request
+    data = Path(a.data)
+    url = a.server or os.environ.get("SIEM_SERVER") or "https://127.0.0.1:8443"
+    ctx = ssl.create_default_context()
+    ca = data / "pki" / "ca.crt"
+    if ca.exists():
+        ctx.load_verify_locations(str(ca))
+        ctx.check_hostname = False   # the cluster CA pins the server; the name may be 127.0.0.1
+    user = getattr(a, "admin_user", None) or os.environ.get("SIEM_ADMIN_USER")
+    if not user:
+        try:
+            user = DB(data / "state.db").meta_get("admin_username")
+        except Exception:
+            user = None
+    user = user or input("Admin username: ").strip()
+    pw = os.environ.get("SIEM_ADMIN_PASSWORD")
+    if pw is None:
+        pw = getattr(a, "_pw", None) or getpass.getpass(f"Password of {user}: ")
+        a._pw = pw
+    req = urllib.request.Request(url.rstrip("/") + path, method=method,
+                                 data=json.dumps(body).encode() if body is not None else None,
+                                 headers={"Authorization": "Basic " + base64.b64encode(f"{user}:{pw}".encode()).decode(),
+                                          "Content-Type": "application/json", "Accept": "application/json"})
+    try:
+        with urllib.request.urlopen(req, context=ctx, timeout=60) as r:
+            return json.loads(r.read() or b"{}")
+    except urllib.error.HTTPError as e:
+        try:
+            msg = json.loads(e.read()).get("detail")
+        except ValueError:
+            msg = e.reason
+        sys.exit(f"Error ({e.code}): {msg}")
+    except OSError as e:
+        sys.exit(f"Cannot reach the bootstrap server at {url}: {e}. Use --server URL.")
+
+
+def confirm(a: argparse.Namespace, question: str) -> None:
+    if getattr(a, "yes", False):
+        return
+    if not sys.stdin.isatty():
+        sys.exit("Confirmation needed: run again with --yes")
+    if input(f"{question} [y/N]: ").strip().lower() not in ("y", "yes"):
+        sys.exit("Cancelled")
+
+
+def show_design(d: dict) -> None:
+    print(f"Tier {d['tier']}, package {d['package']}" + ("  (applied)" if d.get("applied_at") else ""))
+    for i, st in enumerate(d["stages"], 1):
+        mark = "LOCKED" if st["locked"] else "open"
+        print(f"\n{i}. {st['title']} [{mark}]")
+        for r in st["roles"]:
+            ext = any(r in EXISTING[c]["replaces"] for c in d["existing"])
+            print(f"     {ROLE_BY_ID[r]['label']:<40s} {'existing' if ext else d['counts'].get(r, 0)}")
+        if st["id"] == "ha":
+            for x in d["spofs"]:
+                ok = "accepted" if x["id"] in d["accepted_spof"] else "NOT accepted"
+                print(f"     {x['label']}: {x['count']} of {x['need']} ({ok})")
+        for c in st["existing"]:
+            if c["id"] in d["existing"]:
+                chk = d["checks"].get(c["id"])
+                print(f"     existing {c['title']}: check {'passed' if chk and chk['ok'] else 'not passed'}")
+        for e in st["errors"]:
+            print(f"     ! {e}")
+        for w in st["warnings"]:
+            print(f"     ~ {w}")
+    print()
+    print_tools({k: d[k] for k in ("tier", "package", "counts", "host_roles", "existing", "existing_secrets",
+                                   "checks", "accepted_spof", "locked")})
+
+
+def cmd_design(a: argparse.Namespace) -> None:
+    act = a.action
+    if act == "show":
+        d = server_api(a, "GET", "/ui/api/design")
+        if a.json:
+            print(json.dumps(d, indent=2))
+        else:
+            show_design(d)
+        return
+    if act == "tier":
+        d = server_api(a, "POST", "/ui/api/design/tier", {"tier": a.value})
+    elif act == "package":
+        d = server_api(a, "POST", "/ui/api/design/package", {"package": a.value})
+    elif act == "counts":
+        body = {}
+        for item in a.value.split(","):
+            k, _, v = item.partition("=")
+            body[k.strip()] = int(v)
+        d = server_api(a, "POST", "/ui/api/design/counts", body)
+        for x in d.get("added", []):
+            print(f"Added: {x}")
+    elif act == "hosts":
+        d = server_api(a, "POST", "/ui/api/design/host-roles", {"roles": [x for x in (a.value or "").split(",") if x]})
+    elif act == "existing":
+        comp = a.value
+        if comp not in EXISTING:
+            sys.exit(f"Unknown component; one of: {', '.join(EXISTING)}")
+        if a.remove:
+            d = server_api(a, "POST", f"/ui/api/design/existing/{comp}", {"enabled": False})
+        else:
+            params = {}
+            for f in EXISTING[comp]["fields"]:
+                default = f.get("default", "")
+                if f["type"] == "secret":
+                    v = getpass.getpass(f"{f['label']}{' (Enter to keep or skip)' if not f['required'] else ''}: ")
+                elif f["type"] == "pem":
+                    path = ask(f"{f['label']}: path to a PEM file", "")
+                    v = Path(path).read_text() if path else ""
+                else:
+                    v = ask(f"{f['label']}", default)
+                if v:
+                    params[f["id"]] = v
+            d = server_api(a, "POST", f"/ui/api/design/existing/{comp}", {"params": params})
+            d = server_api(a, "POST", f"/ui/api/design/existing/{comp}/check")
+            for r in d["checks"][comp]["results"]:
+                print(f"  [{'ok' if r['ok'] else 'FAIL'}] {r['detail']}")
+    elif act == "check":
+        d = server_api(a, "POST", f"/ui/api/design/existing/{a.value}/check")
+        for r in d["checks"][a.value]["results"]:
+            print(f"  [{'ok' if r['ok'] else 'FAIL'}] {r['detail']}")
+        return
+    elif act == "settings":
+        s = server_api(a, "GET", f"/ui/api/design/existing/{a.value}/settings")
+        for b in s["blocks"]:
+            print(f"## {b['title']}\n{b['text']}\n")
+        return
+    elif act == "accept-spof":
+        d = server_api(a, "POST", "/ui/api/design/spof", {"accept": [x for x in (a.value or "").split(",") if x]})
+    elif act in ("lock", "unlock"):
+        if act == "unlock":
+            confirm(a, f"Unlock '{a.value}'? Every later stage unlocks too and the plan must be applied again.")
+        d = server_api(a, "POST", f"/ui/api/design/stage/{a.value}/{act}")
+        for w in d.get("warnings_on_lock", []):
+            print(f"~ {w}")
+    elif act == "apply":
+        d = server_api(a, "GET", "/ui/api/design")
+        print_tools(d)
+        confirm(a, "Apply this plan? Nodes can then register with these roles.")
+        d = server_api(a, "POST", "/ui/api/design/apply")
+        print("Plan applied. Nodes can register now.")
+        return
+    else:
+        sys.exit(f"Unknown action {act}")
+    show_design(d)
+
+
+def cmd_remote(a: argparse.Namespace) -> None:
+    """Remote install over SSH through the running server. Credentials are prompted (never on the command line),
+    sent to the server over HTTPS and kept there in memory only until their machine finishes."""
+    if a.action == "jobs":
+        for j in server_api(a, "GET", "/ui/api/remote/jobs")["jobs"]:
+            print(f"{j['id']}  {time.strftime('%F %T', time.localtime(j['created_at']))}  {j['kind']:<7s} {j['state']:<8s} "
+                  + ", ".join(f"{t['host']}={t['state']}" for t in j["targets"]))
+        return
+    if a.action == "log":
+        follow_job(a, a.job)
+        return
+    # targets: --host or --file (lines "host[:port] user role1,role2 [key=/path]")
+    raw = []
+    if a.file:
+        for line in Path(a.file).read_text().splitlines():
+            line = line.split("#", 1)[0].strip()
+            if not line:
+                continue
+            parts = line.split()
+            if len(parts) < 3:
+                sys.exit(f"Bad line in {a.file}: '{line}' (host[:port] user roles [key=FILE])")
+            extra = dict(p.split("=", 1) for p in parts[3:] if "=" in p)
+            raw.append((parts[0], parts[1], parts[2], extra.get("key")))
+    elif a.host:
+        raw.append((a.host, a.user or "root", a.roles or "", a.key))
+    else:
+        sys.exit("Give --host (with --user and --roles) or --file")
+    targets = []
+    shared: dict[str, str] = {}
+    for hp, user, roles, key in raw:
+        host, _, port = hp.partition(":")
+        port = int(port or a.port)
+        k = server_api(a, "POST", "/ui/api/remote/scan", {"host": host, "port": port})
+        if k["changed"]:
+            sys.exit(f"WARNING: the SSH host key of {host}:{port} CHANGED (now {k['fingerprint']}). "
+                     "Check the machine before trusting it again with 'siemctl remote trust'.")
+        if not k["trusted"]:
+            print(f"{host}:{port} host key {k['type']} {k['fingerprint']}")
+            if a.trust != k["fingerprint"]:
+                confirm(a, "Trust this fingerprint? Compare it with 'ssh-keygen -lf /etc/ssh/ssh_host_*_key.pub' on the machine.")
+            server_api(a, "POST", "/ui/api/remote/trust", {"host": host, "port": port, "fingerprint": k["fingerprint"],
+                                                           "type": k["type"]})
+        t = {"host": host, "port": port, "user": user, "roles": [r for r in roles.split(",") if r]}
+        if key:
+            t["private_key"] = Path(key).read_text()
+            if a.key_passphrase:
+                t["passphrase"] = shared.setdefault("pp", getpass.getpass("Private key passphrase: "))
+        else:
+            t["password"] = shared.setdefault(f"pw/{user}", getpass.getpass(f"SSH password of {user}: "))
+        if user != "root" and not a.no_sudo_password:
+            t["sudo_password"] = shared.setdefault(f"sudo/{user}", getpass.getpass(f"sudo password of {user} (Enter if NOPASSWD): ")) or None
+        targets.append(t)
+    print("\nAbout to install:")
+    for t in targets:
+        print(f"  {t['user']}@{t['host']}:{t['port']}  {', '.join(ROLE_BY_ID[r]['label'] if r in ROLE_BY_ID else r for r in t['roles'])}")
+    print(f"  Hardening: {'on' if a.harden == 'yes' else 'off'}, versions {a.versions}, {a.concurrency or len(targets)} at a time")
+    confirm(a, "Start the remote install on these machines?")
+    body = {"targets": targets, "confirm": True, "concurrency": a.concurrency or len(targets),
+            "options": {"harden": a.harden, "versions": a.versions, "cis_level": a.cis_level, "forwarder": a.forwarder,
+                        "firewall": a.firewall, **({"admin_cidr": a.admin_cidr} if a.admin_cidr else {})}}
+    job = server_api(a, "POST", "/ui/api/remote/jobs", body)["id"]
+    shared.clear()
+    for t in targets:
+        t.clear()
+    print(f"Job {job} started. Follow it here (Ctrl+C stops following, not the install) or in the web UI.")
+    follow_job(a, job)
+
+
+def follow_job(a: argparse.Namespace, job: str) -> None:
+    pos: dict[str, int] = {}
+    try:
+        while True:
+            v = server_api(a, "GET", f"/ui/api/remote/jobs/{job}?since={json.dumps(pos)}")
+            for t in v["targets"]:
+                for line in t["log"]:
+                    print(f"[{t['host']}] {line}")
+                pos[t["key"]] = t["log_total"]
+            if v["state"] != "running":
+                for t in v["targets"]:
+                    print(f"  {t['key']}: {t['state']}" + (f" ({t['error']})" if t["error"] else ""))
+                sys.exit(0 if v["state"] == "done" else 1)
+            time.sleep(2)
+    except KeyboardInterrupt:
+        print("\nStopped following. The install goes on; see it again with: siemctl remote log " + job)
+
+
 def main() -> None:
     os.umask(0o077)   # every file siemctl creates (handover, reports, scripts) is readable by the caller only
     ap = argparse.ArgumentParser(prog="siemctl", description=__doc__,
@@ -444,7 +729,10 @@ def main() -> None:
     p = sub.add_parser("init")
     p.add_argument("--url")
     p.add_argument("--name")
-    p.add_argument("--preset", choices=list(PRESETS))
+    p.add_argument("--preset", choices=list(PRESETS), help="size tier: pre-fills the machine counts")
+    p.add_argument("--package", choices=list(PACKAGES), help="minimal (default), full or custom")
+    p.add_argument("--wizard", action="store_true",
+                   help="leave the plan open: lock each stage in the web UI or with 'siemctl design', then apply")
     p.add_argument("--plan", help="your own plan.json file")
     p.add_argument("--yes", action="store_true", help="no questions, use defaults")
     p.add_argument("--force", action="store_true")
@@ -483,19 +771,85 @@ def main() -> None:
     p.add_argument("--mode", choices=["single", "combined", "all"], default="combined")
     p.add_argument("--roles", help="comma separated list of roles")
     p.add_argument("--group", help="predefined group, e.g. wazuh-all-in-one")
-    p.add_argument("--harden", choices=["ask", "yes", "no"], default="ask")
+    p.add_argument("--harden", choices=["ask", "yes", "no"], default="yes",
+                   help="CIS hardening on the node: yes (default), ask (prompt [Y/n]) or no")
     p.add_argument("--cis-level", type=int, choices=[1, 2], default=1)
     p.add_argument("--deploy-mode", choices=["auto", "native", "docker"], default="auto")
     p.add_argument("--ship-logs", choices=["ask", "yes", "no"], default="yes", help="send the node's logs to the SIEM")
-    p.add_argument("--forwarder", default="direct", help="direct (straight to Wazuh) or a forwarder name, e.g. vector-1")
+    p.add_argument("--forwarder", default="auto",
+                   help="auto (through a forwarder and Kafka when the plan has forwarders, the default), direct, or a forwarder name such as vector-1")
     p.add_argument("--versions", choices=["pinned", "latest"], default="pinned",
                    help="pinned = tested versions from versions.env; latest = newest stable releases at install time (untested)")
     p.add_argument("--sources", help="optional log sources, comma separated (see the README), e.g. gcp-pubsub,office365")
+    p.add_argument("--firewall", choices=["ask", "yes", "no"], default="no",
+                   help="optional nftables allow-list on the node: no (default), ask (prompt [y/N]) or yes")
+    p.add_argument("--admin-cidr", help="admin network allowed to SSH and the web UIs when the firewall is on")
     p.add_argument("--out-dir", default=".")
     p.set_defaults(fn=cmd_export_scripts)
     p = sub.add_parser("report", help="generate the deployment report (Markdown + HTML, no secrets)")
     p.add_argument("--out-dir", default=".")
     p.set_defaults(fn=cmd_report)
+    p = sub.add_parser("tools", help="list every tool by category; --package shows what a package installs")
+    p.add_argument("--package", choices=list(PACKAGES))
+    p.add_argument("--tier", choices=list(PRESETS), default="small")
+    p.set_defaults(fn=cmd_tools)
+    p = sub.add_parser("design", help="setup wizard: show, tier, package, counts, hosts, existing, check, settings, "
+                                      "accept-spof, lock, unlock, apply",
+                       description="Stages in order: core, queue, ha, modules. Examples:\n"
+                                   "  siemctl design show\n  siemctl design counts wazuh-indexer=3,wazuh-server=2\n"
+                                   "  siemctl design lock core\n  siemctl design existing kafka\n"
+                                   "  siemctl design package full\n  siemctl design apply",
+                       formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("action", choices=["show", "tier", "package", "counts", "hosts", "existing", "check", "settings",
+                                      "accept-spof", "lock", "unlock", "apply"])
+    p.add_argument("value", nargs="?", default="", help="tier name, package, role=count list, component or stage")
+    p.add_argument("--remove", action="store_true", help="with 'existing': install the component instead")
+    p.add_argument("--json", action="store_true")
+    p.add_argument("--yes", action="store_true", help="answer yes to the confirmation")
+    p.add_argument("--server", help="bootstrap server URL (default https://127.0.0.1:8443 or $SIEM_SERVER)")
+    p.add_argument("--admin-user", help="admin username (default: read from the data directory or $SIEM_ADMIN_USER)")
+    p.set_defaults(fn=cmd_design)
+    p = sub.add_parser("remote", help="install nodes over SSH: install, jobs, log JOB",
+                       description="Examples:\n  siemctl remote install --host 10.0.0.11 --user ubuntu --roles wazuh-indexer\n"
+                                   "  siemctl remote install --file machines.txt   (lines: host[:port] user roles [key=FILE])\n"
+                                   "  siemctl remote jobs\n  siemctl remote log JOB",
+                       formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("action", choices=["install", "jobs", "log"])
+    p.add_argument("job", nargs="?", default="")
+    p.add_argument("--host")
+    p.add_argument("--port", type=int, default=22)
+    p.add_argument("--user")
+    p.add_argument("--roles", help="comma separated roles for --host")
+    p.add_argument("--key", help="private key file (otherwise the SSH password is asked)")
+    p.add_argument("--key-passphrase", action="store_true", help="ask for the private key passphrase")
+    p.add_argument("--no-sudo-password", action="store_true", help="sudo is NOPASSWD on the machines")
+    p.add_argument("--file", help="machine list for a batch install")
+    p.add_argument("--trust", metavar="SHA256:...", help="host key fingerprint you checked out of band")
+    p.add_argument("--harden", choices=["yes", "no"], default="yes")
+    p.add_argument("--cis-level", type=int, choices=[1, 2], default=1)
+    p.add_argument("--versions", choices=["pinned", "latest"], default="pinned")
+    p.add_argument("--forwarder", default="auto")
+    p.add_argument("--concurrency", type=int, default=0, help="machines installed at the same time (default all)")
+    p.add_argument("--firewall", choices=["yes", "no"], default="no", help="optional nftables allow-list (default no)")
+    p.add_argument("--admin-cidr", help="admin network allowed through the firewall, e.g. 10.10.0.0/24")
+    p.add_argument("--yes", action="store_true", help="answer yes to the confirmations")
+    p.add_argument("--server")
+    p.add_argument("--admin-user", help="admin username of the web UI (default: read from the data directory)")
+    p.set_defaults(fn=cmd_remote)
+    p = sub.add_parser("map", help="save the topology map as SVG")
+    p.add_argument("--out", default="siem-topology.svg")
+    p.add_argument("--server")
+    p.add_argument("--admin-user")
+    p.set_defaults(fn=cmd_map)
+    p = sub.add_parser("decommission", help="check, export the package, copy to OpenBao, then wipe the bootstrap server")
+    p.add_argument("action", choices=["check", "package", "openbao", "wipe"])
+    p.add_argument("--out", default=f"siem-handover-{time.strftime('%Y%m%d-%H%M%S')}.tar.gz.enc")
+    p.add_argument("--export-passphrase-file", help="file holding the passphrase that encrypts the package")
+    p.add_argument("--force", action="store_true", help="wipe even if a check fails")
+    p.add_argument("--yes", action="store_true")
+    p.add_argument("--server")
+    p.add_argument("--admin-user")
+    p.set_defaults(fn=cmd_decommission)
     p = sub.add_parser("wipe")
     p.add_argument("--yes", action="store_true")
     p.set_defaults(fn=cmd_wipe)

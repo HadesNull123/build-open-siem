@@ -3,7 +3,10 @@
 # shellcheck disable=SC2034,SC2046
 # shellcheck source=../lib/wazuh.sh
 source "$SIEM_HOME/bundle/lib/wazuh.sh"
-STEPS=(prepare wait_indexer install enrollment syslog_input local_rules integrations)
+# shellcheck source=../lib/vector.sh
+source "$SIEM_HOME/bundle/lib/vector.sh"
+STEPS=(prepare wait_indexer install enrollment syslog_input queue_consumer local_rules integrations)
+SPOOL=/var/ossec/logs/siem-queue
 OSSEC=/var/ossec
 
 s_prepare() { wazuh_prepare; }
@@ -67,6 +70,61 @@ XML
 }
 
 # Local rules and decoders for the sources the installer wires in
+# Queue consumer: when the cluster has Kafka, this manager reads siem-logs itself (consumer group
+# siem-managers) into a daily spool file that its own logcollector reads. Nothing travels over the network
+# after Kafka, so a manager crash or restart loses no log: Kafka keeps what was not written yet, the spool
+# keeps what logcollector has not read yet. logcollector reads at most manager_max_eps lines per second,
+# which protects the analysis engine. With 3 or more managers the master (wazuh-1) does not consume.
+consumes_queue() {
+  queue_planned && [[ "$(plan_opt log_path)" != direct ]] || return 1
+  [[ "$(role_ordinal wazuh-server)" != 1 || "$(planned_count wazuh-server)" -lt 3 ]]
+}
+s_queue_consumer() {
+  consumes_queue || { echo "This manager does not read the queue"; return 0; }
+  local bs eps keep
+  note "Waiting for the Kafka topic siem-logs"
+  bs="$(kafka_servers)" || die "Kafka never became ready"
+  install_vector
+  vector_tls
+  kafka_client_prepare
+  install -d -o vector -g wazuh -m 750 "$SPOOL"
+  vector_consumer_yaml "$bs" "$SPOOL" >/etc/vector/vector.yaml
+  chown root:vector /etc/vector/vector.yaml; chmod 640 /etc/vector/vector.yaml
+  vector_validate /etc/vector/vector.yaml
+  vector_unit_dropin
+  svc_start vector
+  # logcollector reads the spool; max_lines per 2-second loop caps the rate into the analysis engine
+  eps="$(plan_opt manager_max_eps)"; eps="${eps:-4500}"
+  # queue_size: logcollector reads up to max_lines per 2-second loop into its output queue; the default queue
+  # (1024 lines) overflows and drops lines at a few thousand events/s (measured in tests/pipeline-rig.sh)
+  sed -i '/^logcollector\.max_lines=/d; /^logcollector\.queue_size=/d' "$OSSEC/etc/local_internal_options.conf"
+  printf 'logcollector.max_lines=%s\nlogcollector.queue_size=220000\n' "$(( eps * 2 ))" >>"$OSSEC/etc/local_internal_options.conf"
+  if ! grep -q 'siem-installer: queue spool' "$OSSEC/etc/ossec.conf"; then
+    cat >>"$OSSEC/etc/ossec.conf" <<XML
+
+<ossec_config>
+  <!-- siem-installer: queue spool (Kafka siem-logs written by the local Vector consumer) -->
+  <localfile>
+    <log_format>syslog</log_format>
+    <location>$SPOOL/siem-%Y-%m-%d.log</location>
+    <!-- read from the stored position after a restart, and from the start of a new day's file -->
+    <only-future-events>no</only-future-events>
+  </localfile>
+</ossec_config>
+XML
+  fi
+  # Spool files are kept spool_keep_days (default 3) after logcollector has read them
+  keep="$(plan_opt spool_keep_days)"; keep="${keep:-3}"
+  cat >/etc/cron.daily/siem-queue-spool <<CRON
+#!/bin/sh
+find $SPOOL -name 'siem-*.log' -mtime +$keep -delete
+CRON
+  chmod 755 /etc/cron.daily/siem-queue-spool
+  (cd "$OSSEC" && bin/wazuh-logcollector -t) || die "Wazuh refused the spool configuration"
+  svc_start wazuh-manager
+  publish_fact queue_consumer "$(hostname -s): Kafka $(kafka_topic) -> $SPOOL -> logcollector (max $eps events/s)"
+}
+
 s_local_rules() {
   cat >"$OSSEC/etc/decoders/siem_decoders.xml" <<'XML'
 <!-- siem-installer: Falco through Falcosidekick (syslog, JSON payload) -->
@@ -130,7 +188,7 @@ XML
   svc_start wazuh-manager
 }
 
-has_role_planned() { [[ "$(planned_count "$1")" != 0 ]]; }
+has_role_planned() { role_available "$1"; }   # installed by the cluster or an existing one (brownfield)
 
 s_integrations() {
   local changed=0 master=0
@@ -172,7 +230,7 @@ ctx.check_hostname = False          # IRIS uses its own self-signed certificate
 ctx.verify_mode = ssl.CERT_NONE
 req = urllib.request.Request(hook_url.rstrip("/") + "/alerts/add", data=json.dumps(body).encode(),
                              headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"})
-urllib.request.urlopen(req, context=ctx, timeout=20).read()
+urllib.request.build_opener(urllib.request.ProxyHandler({}), urllib.request.HTTPSHandler(context=ctx)).open(req, timeout=20).read()
 PY
     sed -i '/<!-- siem-installer:iris BEGIN -->/,/<!-- siem-installer:iris END -->/d' "$OSSEC/etc/ossec.conf"
     cat >>"$OSSEC/etc/ossec.conf" <<XML
@@ -282,6 +340,19 @@ analysisd_drops_ok() {
   awk -F"'" '/^events_received=/{r=$2} /^events_dropped=/{d=$2} END {printf "received %d, dropped %d\n", r, d; exit (r > 0 && d * 1000 > r) ? 1 : 0}' "$f"
 }
 
+spool_drops_ok() {
+  python3 - "$OSSEC/var/run/wazuh-logcollector.state" <<'PY'
+import json, sys
+try:
+    d = json.load(open(sys.argv[1]))
+except (OSError, ValueError):
+    sys.exit(0)   # state not written yet (first minute)
+drops = sum(t.get("drops", 0) for f in d.get("global", {}).get("files", []) if "siem-queue" in f.get("location", "")
+            for t in f.get("targets", []))
+print(f"spool lines dropped by logcollector: {drops}")
+sys.exit(1 if drops else 0)
+PY
+}
 role_health() {
   local n; n="$(planned_count wazuh-server)"
   hc_svc wazuh-manager
@@ -291,7 +362,13 @@ role_health() {
   hc "Filebeat can reach the indexer" filebeat test output
   hc "agent enrollment password enabled" grep -q '<use_password>yes</use_password>' "$OSSEC/etc/ossec.conf"
   hc "enrollment certificate issued by the cluster CA" openssl verify -CAfile "$SIEM_TLS/ca.crt" "$SIEM_TLS/node.crt"
-  hc "analysis engine drops under 0.1% of events (add managers or lower forwarder_max_eps if not)" analysisd_drops_ok
+  hc "analysis engine drops under 0.1% of events (add managers or lower manager_max_eps if not)" analysisd_drops_ok
+  if consumes_queue; then
+    hc_svc vector
+    hc_http "queue consumer (Vector) healthy" http://127.0.0.1:8686/health
+    hc "queue spool directory present and owned by vector" bash -c "[[ \$(stat -c %U $SPOOL) == vector ]]"
+    hc "logcollector dropped no line of the queue spool" spool_drops_ok
+  fi
   if [[ "$(role_ordinal wazuh-server)" == 1 ]]; then e2e_flows; fi
   if ((n > 1)); then
     hc "manager cluster has $n nodes" bash -c "

@@ -22,7 +22,7 @@ s_env() {
   printf 'services:\n  netbox:\n    ports:\n      - "8085:8080"\n' >"$D/docker-compose.override.yml"
 }
 s_start() {
-  (cd "$D" && docker compose pull -q && docker compose up -d)
+  compose_service netbox "$D"
   wait_http http://127.0.0.1:8085/login/ 1200 || die "NetBox did not answer after 20 minutes"
   publish_fact netbox_url "http://$(my_ip):8085/ (user admin, secrets/netbox/admin_password)"
 }
