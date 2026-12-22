@@ -11,8 +11,7 @@ s_wait_server() {
 }
 s_binary() {
   if [[ ! -x /usr/local/bin/velociraptor ]]; then
-    download "$VELOCIRAPTOR_URL" /usr/local/bin/velociraptor
-    chmod 755 /usr/local/bin/velociraptor
+    install_binary "$VELOCIRAPTOR_URL" /usr/local/bin/velociraptor
   fi
 }
 s_package() {

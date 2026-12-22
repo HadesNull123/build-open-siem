@@ -38,6 +38,18 @@ All notable changes to this project are documented here. The format follows
 - Indexer: ISM retention (90 days), replicas 1, heap capped at 31 GB, optional daily S3 snapshots.
   Prometheus disk (75 %) and node-down alerts. DFIR-IRIS integration on every Wazuh manager.
   Kafka controllers limited to the first three nodes.
+- Agents verify the managers' enrollment certificate (cluster CA) before sending the enrollment password.
+- Each forwarder caps its rate to the managers with a shared HAProxy bandwidth limit, because Wazuh drops
+  syslog it cannot analyse in time; excess events wait in Vector's disk buffer or Kafka. Manager health check
+  for dropped events. Agent buffer of 50,000 events, 1,000 events/s on sensor, DNS and mail nodes.
+- Alert and archive indices use `max(3, indexers/2)` primary shards so large clusters ingest on every node.
+- `cloud-logs` checks the configuration with Wazuh's own parser before restarting, and rolls back on error.
+- Fixed: the S3 snapshot plugin is installed by name (core plugins are not on Maven Central).
+- Velociraptor downloads accept the new `.gz` release files; Helm chart versions can be pinned and the
+  installed ones are recorded in the report.
+- Version pins refreshed (Wazuh agent 4.14.12, OpenBao 2.7.4, Velociraptor 0.77.5, Warpgate 0.32.0,
+  Helm 4.3.3, Harbor 2.15.5, Velero AWS plugin 1.15.0) and every Docker image that used `latest` pinned.
+- `tests/wazuh-images-check.sh`: checks the Wazuh configuration against the official Wazuh images.
 - Sizing presets lab, small, medium, large.
 - Final deployment report (Markdown + HTML with Mermaid diagram), secret-free.
 - English deployment plan (`docs/deployment-plan.md`) with architecture, standards mapping, phased rollout,

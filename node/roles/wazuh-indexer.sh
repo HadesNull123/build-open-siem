@@ -64,14 +64,18 @@ s_policies() {
   local days n rep
   days="$(plan_opt hot_retention_days)"; days="${days:-90}"
   n="$(planned_count wazuh-indexer)"; rep=$(( n >= 2 ? 1 : 0 ))
+  # Spread the daily alert and archive indices over the data nodes: primaries x 2 copies ~ number of indexers
+  # (Wazuh's own template uses 3 primaries, which leaves most of a 9-node cluster idle during ingest).
+  local shards=$(( (n + 1) / 2 )); (( shards < 3 )) && shards=3
   idx_api PUT /_template/siem-replicas "{\"index_patterns\":[\"wazuh-alerts-*\",\"wazuh-archives-*\",\"wazuh-monitoring-*\",\"wazuh-statistics-*\"],\"order\":10,\"settings\":{\"index.number_of_replicas\":$rep}}" >/dev/null
+  idx_api PUT /_template/siem-shards "{\"index_patterns\":[\"wazuh-alerts-*\",\"wazuh-archives-*\"],\"order\":11,\"settings\":{\"index.number_of_shards\":$shards,\"index.refresh_interval\":\"5s\"}}" >/dev/null
   local policy="{\"policy\":{\"description\":\"siem-installer: delete alert and archive indices after ${days} days\",\"default_state\":\"hot\",\"states\":[{\"name\":\"hot\",\"actions\":[],\"transitions\":[{\"state_name\":\"delete\",\"conditions\":{\"min_index_age\":\"${days}d\"}}]},{\"name\":\"delete\",\"actions\":[{\"delete\":{}}],\"transitions\":[]}],\"ism_template\":[{\"index_patterns\":[\"wazuh-alerts-*\",\"wazuh-archives-*\"],\"priority\":100}]}}"
   if idx_api GET /_plugins/_ism/policies/siem-retention >/dev/null 2>&1; then
     echo "ISM policy siem-retention already exists"
   else
     idx_api PUT /_plugins/_ism/policies/siem-retention "$policy" >/dev/null
   fi
-  note "Indexer: ${rep} replica(s), alerts kept ${days} days (ISM policy siem-retention)"
+  note "Indexer: ${shards} primary shard(s) and ${rep} replica(s) per daily index, alerts kept ${days} days (ISM policy siem-retention)"
 }
 
 # Daily snapshots to S3-compatible storage (Object Lock recommended). Optional: set when running install.sh on
@@ -93,7 +97,12 @@ s_snapshots() {
   . "$envf"
   ver="$(ls /usr/share/wazuh-indexer/lib/ | sed -n 's/^opensearch-\([0-9.]*\)\.jar$/\1/p' | head -1)"
   if ! "$bin/opensearch-plugin" list | grep -q '^repository-s3$'; then
-    "$bin/opensearch-plugin" install --batch "org.opensearch.plugin:repository-s3:${ver}.0"; changed=1
+    # Core plugins are not on Maven Central: install by name (artifacts.opensearch.org, same version as the
+    # OpenSearch inside the Wazuh indexer), or from the explicit release URL.
+    "$bin/opensearch-plugin" install --batch repository-s3 \
+      || "$bin/opensearch-plugin" install --batch \
+           "https://artifacts.opensearch.org/releases/plugins/repository-s3/${ver}/repository-s3-${ver}.zip"
+    changed=1
   fi
   printf '%s' "$KEY" | "$bin/opensearch-keystore" add --stdin --force s3.client.default.access_key
   printf '%s' "$SECRET" | "$bin/opensearch-keystore" add --stdin --force s3.client.default.secret_key
@@ -122,12 +131,15 @@ disk_ok() { # every data path of this indexer below the alert threshold
 # "opensearch_anomaly_detection": true. The plugin must match the OpenSearch version inside the Wazuh indexer.
 s_anomaly_detection() {
   [[ "$(plan_opt opensearch_anomaly_detection)" == True ]] || { echo "Not enabled (optional)"; return 0; }
-  local bin=/usr/share/wazuh-indexer/bin/opensearch-plugin ver
+  local bin=/usr/share/wazuh-indexer/bin/opensearch-plugin ver p changed=0
   ver="$(ls /usr/share/wazuh-indexer/lib/ | sed -n 's/^opensearch-\([0-9.]*\)\.jar$/\1/p' | head -1)"
   [[ -n "$ver" ]] || die "Could not read the OpenSearch version"
+  # Wazuh indexer 4.14 already bundles both plugins; install them only if a build lacks them.
   for p in opensearch-job-scheduler opensearch-anomaly-detection; do
-    "$bin" list | grep -q "^$p$" || "$bin" install --batch "org.opensearch.plugin:$p:${ver}.0"
+    "$bin" list | grep -q "^$p$" && continue
+    "$bin" install --batch "org.opensearch.plugin:$p:${ver}.0"; changed=1
   done
+  ((changed)) || { echo "Anomaly Detection is bundled with this Wazuh indexer"; return 0; }
   svc_start wazuh-indexer
   wait_port 9200 300
 }

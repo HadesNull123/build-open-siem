@@ -7,9 +7,7 @@ CFG=/etc/warpgate.yaml
 
 s_download() {
   if [[ ! -x /usr/local/bin/warpgate ]]; then
-    url_exists "$WARPGATE_URL" || die "$WARPGATE_URL not found, fix WARPGATE_* in versions.env"
-    download "$WARPGATE_URL" /usr/local/bin/warpgate
-    chmod 755 /usr/local/bin/warpgate
+    install_binary "$WARPGATE_URL" /usr/local/bin/warpgate
   fi
   warpgate version || warpgate --version || true
 }

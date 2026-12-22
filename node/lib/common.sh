@@ -264,6 +264,23 @@ download() {
   mv "$dest.part" "$dest"
 }
 url_exists() { curl -fsIL --max-time 20 -o /dev/null "$1"; }
+# install_binary URL DEST: download an executable. A .gz URL is unpacked. If the URL does not exist, the other
+# form (with or without .gz) is tried, because some projects switch between plain and gzip release files.
+install_binary() {
+  local url="$1" dest="$2" alt
+  if [[ "$url" == *.gz ]]; then alt="${url%.gz}"; else alt="$url.gz"; fi
+  if ! url_exists "$url"; then
+    url_exists "$alt" || die "$url not found (nor $alt): fix the version in versions.env"
+    url="$alt"
+  fi
+  if [[ "$url" == *.gz ]]; then
+    download "$url" "$dest.gz"
+    gunzip -f "$dest.gz"
+  else
+    download "$url" "$dest"
+  fi
+  chmod 755 "$dest"
+}
 
 # Newest tag of a git repository matching a pattern (e.g. 'v2.4.*'), used when no version is pinned
 git_latest_tag() {

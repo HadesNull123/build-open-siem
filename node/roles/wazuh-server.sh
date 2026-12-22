@@ -35,6 +35,11 @@ s_enrollment() {
   chown root:wazuh "$OSSEC/etc/authd.pass"; chmod 640 "$OSSEC/etc/authd.pass"
   sed -i 's|<use_password>no</use_password>|<use_password>yes</use_password>|' "$OSSEC/etc/ossec.conf"
   grep -q '<use_password>yes</use_password>' "$OSSEC/etc/ossec.conf" || die "Could not enable use_password in ossec.conf"
+  # Enrollment TLS uses this node's certificate from the cluster CA instead of the self-signed one, so agents
+  # can verify they talk to a real manager before sending the enrollment password (agents get the CA).
+  ensure_node_cert
+  install -m 640 -o root -g wazuh "$SIEM_TLS/node-chain.crt" "$OSSEC/etc/sslmanager.cert"
+  install -m 640 -o root -g wazuh "$SIEM_TLS/node.key" "$OSSEC/etc/sslmanager.key"
   svc_start wazuh-manager
 }
 
@@ -270,6 +275,13 @@ api_token() {
     "https://127.0.0.1:55000/security/user/authenticate?raw=true"
 }
 
+# Wazuh drops events silently when the analysis queue is full; this reads its own counters
+analysisd_drops_ok() {
+  local f="$OSSEC/var/run/wazuh-analysisd.state"
+  [[ -s "$f" ]] || { echo "no counters yet"; return 0; }
+  awk -F"'" '/^events_received=/{r=$2} /^events_dropped=/{d=$2} END {printf "received %d, dropped %d\n", r, d; exit (r > 0 && d * 1000 > r) ? 1 : 0}' "$f"
+}
+
 role_health() {
   local n; n="$(planned_count wazuh-server)"
   hc_svc wazuh-manager
@@ -278,6 +290,8 @@ role_health() {
   hc "Wazuh API login works (user wazuh-wui)" api_token
   hc "Filebeat can reach the indexer" filebeat test output
   hc "agent enrollment password enabled" grep -q '<use_password>yes</use_password>' "$OSSEC/etc/ossec.conf"
+  hc "enrollment certificate issued by the cluster CA" openssl verify -CAfile "$SIEM_TLS/ca.crt" "$SIEM_TLS/node.crt"
+  hc "analysis engine drops under 0.1% of events (add managers or lower forwarder_max_eps if not)" analysisd_drops_ok
   if [[ "$(role_ordinal wazuh-server)" == 1 ]]; then e2e_flows; fi
   if ((n > 1)); then
     hc "manager cluster has $n nodes" bash -c "

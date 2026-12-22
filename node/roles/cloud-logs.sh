@@ -36,6 +36,7 @@ s_apply() {
     report warn "Cloud sources need settings: ${errs//$'\n'/; }"
     die "Fill in $INI (enabled sources: $(python3 "$GEN" enabled "$INI")), then run the installer again with --force. Missing: $errs"
   fi
+  cp -a "$OSSEC/etc/ossec.conf" "$OSSEC/etc/ossec.conf.siem-bak"
   sed -i '/<!-- siem-installer:cloud BEGIN -->/,/<!-- siem-installer:cloud END -->/d' "$OSSEC/etc/ossec.conf"
   if [[ -s "$out" ]]; then
     cat "$out" >>"$OSSEC/etc/ossec.conf"
@@ -44,9 +45,18 @@ s_apply() {
     note "No cloud source enabled yet; edit $INI and run again with --force when you want some"
   fi
   rm -f "$out"
+  # Wazuh's own parser checks every module option before the restart; a bad value rolls the file back.
+  if ! errs="$(conf_check 2>&1)"; then
+    mv -f "$OSSEC/etc/ossec.conf.siem-bak" "$OSSEC/etc/ossec.conf"
+    die "Wazuh refused the cloud settings, ossec.conf restored: $(grep -E 'ERROR|CRITICAL' <<<"$errs" | head -3)"
+  fi
+  rm -f "$OSSEC/etc/ossec.conf.siem-bak"
   "$OSSEC/bin/wazuh-control" restart >/dev/null 2>&1 || svc_start wazuh-manager
   publish_fact cloud_sources "$(python3 "$GEN" enabled "$INI" | tr ' ' ',' ) (settings in $INI on $(hostname -s))"
 }
+
+# Config test of the modules and the analysis engine (the binaries read etc/ relative to the install dir)
+conf_check() { (cd "$OSSEC" && bin/wazuh-modulesd -t && bin/wazuh-analysisd -t); }
 
 # Keys that the Wazuh modules put in the alert JSON, used to see whether a source has delivered data yet
 source_key() {
@@ -58,7 +68,7 @@ source_key() {
 
 role_health() {
   local s key
-  hc "manager configuration valid with cloud sources" bash -c "$OSSEC/bin/wazuh-analysisd -t >/dev/null 2>&1 || $OSSEC/bin/wazuh-control status | grep -q 'wazuh-modulesd is running'"
+  hc "manager configuration valid with cloud sources (wazuh-modulesd -t)" conf_check
   for s in $(python3 "$GEN" enabled "$INI" 2>/dev/null); do
     key="$(source_key "$s")"
     if grep -q -- "$key" "$OSSEC/logs/alerts/alerts.json" 2>/dev/null; then

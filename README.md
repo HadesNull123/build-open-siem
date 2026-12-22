@@ -26,6 +26,7 @@
   - [Choosing the log path](#choosing-the-log-path)
   - [Optional log sources](#optional-log-sources)
   - [Retention, capacity and resilience](#retention-capacity-and-resilience)
+  - [Capacity under high log volume](#capacity-under-high-log-volume)
 - [Integrations and end-to-end verification](#integrations-and-end-to-end-verification)
 - [Exporting install scripts](#exporting-install-scripts)
 - [Version mode: pinned or latest](#version-mode-pinned-or-latest)
@@ -296,6 +297,8 @@ Versions are pinned in [`node/versions.env`](node/versions.env). Lines marked `V
 | Dashboard access | Login page over TLS. The admin (full) and viewer (read-only) accounts get **random usernames and passwords** at init, printed once and stored only as PBKDF2 hashes. Sessions live in server memory (cookie `HttpOnly`, `Secure`, `SameSite=Strict`, 8 h); failed logins are rate-limited and logged. HTTP Basic is still accepted for scripts. |
 | Bootstrap container | Runs as an unprivileged user (uid 10001) with a read-only root filesystem, all capabilities dropped and `no-new-privileges`. It starts **locked**: the vault passphrase is handed over with `siemctl unlock` through a 1 MB tmpfs file that the server reads once and deletes, so it never reaches the disk. |
 | Internal traffic | Services use certificates from the internal CA (Kafka mTLS, OpenBao, Keycloak, Vector, rsyslog, Harbor, Vaultwarden). |
+| Agent enrollment | The managers present a certificate from the internal CA on the enrollment port (1515) and require the enrollment password; agents verify that certificate (`server_ca_path`) before sending the password, so a machine pretending to be a manager gets nothing. Tested with the official images: right CA enrolls, wrong CA or missing password is refused. Agent-to-manager traffic then uses Wazuh's own encryption. |
+| Syslog to the managers | Port 514/tcp is plain syslog (Wazuh has no TLS there) and only accepts `trusted_cidr`; forwarders reach it from inside that range, while devices talk TLS to the forwarders. |
 | After install | Nodes store an inventory and drop their token. No service configuration references the bootstrap server. `siemctl export` writes an encrypted handover package and a plain, secret-free inventory and report; `siemctl wipe` overwrites and deletes all bootstrap data. |
 | Least privilege on nodes | Services run as dedicated system users (`kafka`, `openbao`, `vector`, `wazuh`, `caldera`, `gophish`...). `hardening-post` sets configs and keys to `0600/0640` owned by the service user, removes world-writable files and keeps `/etc/siem-installer` at `0700`. Containers run with `no-new-privileges`, dropped capabilities and read-only root filesystems where the image allows it (Kafka in Docker mode). |
 
@@ -378,7 +381,9 @@ Environment variables read on the node (never stored by the bootstrap server exc
 | Disk alert | Prometheus `DiskUsageHigh` above 75 % for 10 minutes, plus `NodeDown` | `disk_alert_percent` |
 | Vector disk buffer | 20 GB per sink, blocks when full (no silent drop) | `vector_buffer_gb` (20-50 recommended) |
 | Indexer heap | Half the RAM, capped at 31 GB (compressed pointers) | - |
-| Index replicas | 1 when there are 2 or more indexers | - |
+| Index replicas and shards | 1 replica when there are 2 or more indexers; `max(3, indexers/2)` primary shards for alerts and archives | - |
+| Agent buffer | 50,000 events; 500 events/s, 1,000 on sensor, DNS and mail nodes | `agent_eps` |
+| Forwarder rate cap | 4,000 events/s per manager, shared by the forwarders | `forwarder_max_eps`, `avg_event_bytes` |
 | Kafka | First 3 nodes are controllers + brokers, the rest brokers only (large: 5 nodes = 3 controllers, 2 pure brokers) | - |
 | DFIR-IRIS alerts | Integration configured on every Wazuh manager, not only the master | - |
 
@@ -388,6 +393,44 @@ Accepted trade-offs, documented rather than hidden:
 - **`large` uses 9 general-purpose indexers.** For more than ~300 GB/day, add 3 dedicated cluster-manager nodes and hot/warm tiers by editing the plan and the indexer node roles; this is not automated yet (see the [roadmap](#roadmap-and-known-limitations)).
 - **`trusted_cidr`** is one range per cluster. In segmented networks, set it to the management zone only and let UFW rules for each service be narrowed per zone after install.
 - **Velero** backups of the Kubernetes clusters run when `SIEM_VELERO_BUCKET` (and its URL and keys) are set for the `k8s` role.
+
+### Capacity under high log volume
+
+Measured in the sandbox on 4 vCPU with the official Wazuh 4.14.12 image, with syslog lines that each raise an alert (the heaviest case):
+
+| Load sent to one manager | Analysed | Dropped by Wazuh |
+|---|---|---|
+| 4,000 events/s | 4,000/s | 0 |
+| 8,000 events/s | ~7,150/s | ~10 % |
+| 12,000 events/s | ~6,300/s | ~48 % |
+| 206,000 events/s (no limit) | ~6,000/s | 97 % |
+
+Wazuh's syslog and agent inputs accept data faster than the analysis engine can process it, and **drop the excess without telling the sender**, so Vector's backpressure alone does not protect the logs. Build Open SIEM therefore caps each forwarder with an HAProxy bandwidth limit shared by all its connections: above the cap HAProxy stops reading, the events wait in Vector's disk buffer (or in Kafka) and nothing is lost. In the same test, the capped forwarder kept the manager at about 5,700 events/s with zero drops while four senders pushed as fast as they could.
+
+| Tier | Default rate | Tune with |
+|---|---|---|
+| Wazuh agent | 500 events/s per host, 1,000 on sensor, DNS and mail nodes (Wazuh's maximum), 50,000-event local queue | `agent_eps` |
+| Forwarder -> managers | 4,000 events/s per manager, shared by the forwarders (bytes = events x `avg_event_bytes`, default 300) | `forwarder_max_eps`, `avg_event_bytes` |
+| Wazuh manager | ~6,500 events/s analysed on 4 vCPU (measured); plan 4,000-5,000 per 4 vCPU and more cores for more | add `wazuh-server` nodes |
+| Kafka `siem-logs` | 12 partitions, RF 3, 7 days: holds bursts and outages far above the manager rate | partitions, retention |
+| Indexer | Only alerts are indexed (archives off), spread over `max(3, indexers/2)` primary shards with 1 replica | add `wazuh-indexer` nodes |
+
+What this means for the presets (average 300 bytes per event, peaks about 3 times the average):
+
+| Preset | Daily volume | Average rate | Manager capacity | Verdict |
+|---|---|---|---|---|
+| `small` | ~25 GB | ~1,000/s | 1 x ~4,000-6,500/s | Fits, peaks included |
+| `medium` | ~100 GB | ~3,900/s | 2 x ~4,000-6,500/s | Fits; long peaks wait in Kafka |
+| `large` | ~300 GB | ~11,600/s | 4 x ~4,000-6,500/s | Average fits, peaks queue in Kafka and agent buffers; use 8 vCPU managers or 6 managers for sustained peaks |
+
+The health check "analysis engine drops under 0.1 % of events" on each manager turns red when the managers are too small, and the Prometheus `DiskUsageHigh` alert warns before a buffer fills a disk. Network sensors above 1,000 events/s should ship through a forwarder (`--forwarder vector-N`) instead of the agent, because the agent cannot go faster.
+
+Single points of failure that remain:
+
+- The **bootstrap server** only during installation, by design; the cluster does not need it afterwards.
+- The **Wazuh master** (`wazuh-1`) for new agent enrollment, the Wazuh API and the cloud modules. Workers keep analysing and agents keep sending if it is down.
+- **Falcosidekick** in each Kubernetes cluster sends to the master only.
+- A **forwarder** for the devices that send syslog to its address. Point those devices at two forwarders or put a DNS name or virtual IP in front of them if they must not lose logs during a forwarder outage.
 
 ## Integrations and end-to-end verification
 
@@ -463,9 +506,11 @@ Tested in a sandbox (Ubuntu 24.04 containers, no systemd, no real hardware), wit
 - Real installs: Apache Kafka 4.4 KRaft with mutual TLS (native), Prowler in a virtualenv, CIS hardening role (kernel and firewall parts recorded as skipped inside containers), common role, selftest role; cross-node Kafka produce/consume over mTLS discovered through the bootstrap server.
 - Version mode: one node installed with `--versions latest` (Prowler resolved to the latest PyPI release, 5.55.0 at test time; components whose release page the sandbox could not reach kept their pinned version with a warning), the others pinned; the report shows the versions per node. The stable-tag filter refuses `-rc`, `-beta` and `-alpha` tags.
 - Log path: the Vector configs for the direct, Kafka and external-Kafka paths pass `vector validate` (Vector 0.51.1). A functional run of Vector + HAProxy + the real Kafka node over mutual TLS delivered syslog lines unchanged through topic `siem-logs` (consumer lag 0), refused a client without a certificate, and switched to the backup manager when the first one was stopped. The Kafka role creates `siem-logs` (12 partitions) on a fresh node. The Prometheus alert rules pass `promtool check rules`. The cloud source generator was checked with all 17 sources (well-formed `ossec.conf` block, credential files 0640); registering `cloud-logs` without `wazuh-server` is refused.
+- Wazuh with the official Docker Hub images (`tests/wazuh-images-check.sh`, Wazuh 4.14.12): the `cloud-logs` block for all 17 sources passes `wazuh-modulesd -t` and `wazuh-analysisd -t` (a wrong option is refused); agent enrollment with the cluster CA works and a wrong CA or missing password is refused; the replica and shard templates apply to new alert indices; the `siem-retention` ISM policy attaches to them and its delete action really removes an expired index (1-minute copy); the snapshot management policy is accepted and a snapshot succeeds (file system repository standing in for S3). The agent configuration with the CA check and the 50,000-event buffer passes `wazuh-agentd -t`.
+- Load: a Wazuh manager on 4 vCPU analyses about 6,500 alert-raising events/s and drops the rest without telling the sender; with the generated HAProxy cap in front of it, four senders at full speed caused zero drops (see [Capacity under high log volume](#capacity-under-high-log-volume)).
 - Static checks: `bash -n` and ShellCheck on every script, pyflakes on the Python code.
 
-Not tested in the sandbox (needs real VMs, systemd, kernel access or hosts blocked by the sandbox): Wazuh (packages.wazuh.com) including the cloud modules, ISM retention and S3 snapshots, Docker-based roles, Kubernetes, Suricata/Zeek capture, OpenBao, Keycloak, Velociraptor, Warpgate, OpenCanary, monitoring and all the phase 0/3/4/6 extras. Treat them as **beta** and run them in a lab first. Issues and pull requests with lab results are very welcome.
+Not tested in the sandbox (needs real VMs, systemd, kernel access or hosts blocked by the sandbox): a full Wazuh package install from packages.wazuh.com, the S3 snapshot plugin download (artifacts.opensearch.org), Docker-based roles, Kubernetes, Suricata/Zeek capture, OpenBao, Keycloak, Velociraptor, Warpgate, OpenCanary, monitoring and all the phase 0/3/4/6 extras. Treat them as **beta** and run them in a lab first. Issues and pull requests with lab results are very welcome.
 
 ## Comparison with similar projects
 

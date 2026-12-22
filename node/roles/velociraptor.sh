@@ -7,9 +7,7 @@ CFG=/etc/velociraptor/server.config.yaml
 
 s_download() {
   if [[ ! -x /usr/local/bin/velociraptor ]]; then
-    url_exists "$VELOCIRAPTOR_URL" || die "$VELOCIRAPTOR_URL not found, fix VELOCIRAPTOR_* in versions.env"
-    download "$VELOCIRAPTOR_URL" /usr/local/bin/velociraptor
-    chmod 755 /usr/local/bin/velociraptor
+    install_binary "$VELOCIRAPTOR_URL" /usr/local/bin/velociraptor
   fi
   velociraptor version
 }

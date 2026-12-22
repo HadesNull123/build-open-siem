@@ -90,8 +90,8 @@ resolve_latest_versions() {
   _latest_set "Keycloak" "${KEYCLOAK_IMAGE##*:}" "${t#v}"
   [[ -n "$t" ]] && KEYCLOAK_IMAGE="quay.io/keycloak/keycloak:${t#v}"
 
-  v="$(gh_latest_asset Velocidex/velociraptor '^velociraptor-v[0-9.]+-linux-amd64$' || true)"
-  t="$(basename "${v:-x}" | sed -nE 's/^velociraptor-v([0-9.]+)-linux-amd64$/\1/p')"
+  v="$(gh_latest_asset Velocidex/velociraptor '^velociraptor-v[0-9.]+-linux-amd64(\.gz)?$' || true)"
+  t="$(basename "${v:-x}" | sed -nE 's/^velociraptor-v([0-9.]+)-linux-amd64(\.gz)?$/\1/p')"
   _latest_set "Velociraptor" "$VELOCIRAPTOR_VERSION" "$t"
   if [[ -n "$v" && -n "$t" ]]; then VELOCIRAPTOR_URL="$v"; VELOCIRAPTOR_VERSION="$t"; fi
 

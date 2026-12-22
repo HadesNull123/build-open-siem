@@ -655,7 +655,7 @@ def create_app(data_dir: Path, node_dir: Path = NODE_DIR, background: bool = Tru
                 n = max(16, min(64, generate))
                 val = (pki.gen_alnum(n) if alnum else pki.gen_password(n)).encode()
                 db.secret_put(name, val, node["id"])
-                db.event("info", f"Sinh secret {name}", node["id"])
+                db.event("info", f"Generated secret {name}", node["id"])
         return Response(val, media_type="application/octet-stream")
 
     @app.put("/api/v1/secrets/{name:path}")

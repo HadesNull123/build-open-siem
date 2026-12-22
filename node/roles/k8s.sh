@@ -4,11 +4,13 @@
 #   in Audit mode, Trivy Operator, Velero (if object storage is available), the Wazuh agent as a DaemonSet.
 # Optional variables when running install.sh: SIEM_KUBECONFIG, SIEM_K8S_CLUSTER_NAME,
 #   SIEM_VELERO_S3_URL SIEM_VELERO_BUCKET SIEM_VELERO_REGION SIEM_VELERO_KEY SIEM_VELERO_SECRET
-# shellcheck disable=SC2034
-STEPS=(kubeconfig helm repos wait_manager falco kyverno trivy kubescape tetragon velero wazuh_agent)
+# shellcheck disable=SC2034,SC2046  # SC2046: cv prints nothing or one --version flag, used unquoted on purpose
+STEPS=(kubeconfig helm repos wait_manager falco kyverno trivy kubescape tetragon velero wazuh_agent charts)
 
 kc() { kubectl --kubeconfig "$(cat "$SIEM_STATE/k8s/kubeconfig")" "$@"; }
 hm() { helm --kubeconfig "$(cat "$SIEM_STATE/k8s/kubeconfig")" "$@"; }
+# --version for a chart when versions.env pins one (HELM_CHART_FALCO=4.x.y ...); empty = newest chart, recorded below
+cv() { local v="HELM_CHART_$1"; [[ -n "${!v:-}" ]] && printf -- '--version=%s' "${!v}"; }
 
 s_kubeconfig() {
   local k="${SIEM_KUBECONFIG:-}"
@@ -45,7 +47,7 @@ mgr() { peers wazuh-server | awk '$1==1{print $3}'; }
 
 s_falco() {
   local cl; cl="$(cat "$SIEM_STATE/k8s/cluster")"
-  hm upgrade --install falco falcosecurity/falco -n falco --create-namespace --wait --timeout 15m \
+  hm upgrade --install falco falcosecurity/falco $(cv FALCO) -n falco --create-namespace --wait --timeout 15m \
     --set driver.kind=modern_ebpf --set tty=true \
     --set falcosidekick.enabled=true --set falcosidekick.webui.enabled=false \
     --set falcosidekick.config.syslog.host="$(mgr)" --set falcosidekick.config.syslog.port=514 \
@@ -55,20 +57,20 @@ s_falco() {
 }
 
 s_kyverno() {
-  hm upgrade --install kyverno kyverno/kyverno -n kyverno --create-namespace --wait --timeout 15m
+  hm upgrade --install kyverno kyverno/kyverno $(cv KYVERNO) -n kyverno --create-namespace --wait --timeout 15m
   # Pod Security Standards at baseline, Audit only at first; switch to Enforce after 2 weeks
-  hm upgrade --install kyverno-policies kyverno/kyverno-policies -n kyverno --wait \
+  hm upgrade --install kyverno-policies kyverno/kyverno-policies $(cv KYVERNO_POLICIES) -n kyverno --wait \
     --set podSecurityStandard=baseline --set validationFailureAction=Audit
 }
 
 s_trivy() {
-  hm upgrade --install trivy-operator aqua/trivy-operator -n trivy-system --create-namespace --wait --timeout 15m
+  hm upgrade --install trivy-operator aqua/trivy-operator $(cv TRIVY_OPERATOR) -n trivy-system --create-namespace --wait --timeout 15m
 }
 
 s_kubescape() {
   # Kubescape (CNCF, Apache 2.0): configuration and vulnerability scanning against NSA/CISA, MITRE, CIS
   hm repo add kubescape https://kubescape.github.io/helm-charts/ --force-update >/dev/null
-  hm upgrade --install kubescape kubescape/kubescape-operator -n kubescape --create-namespace --wait --timeout 15m \
+  hm upgrade --install kubescape kubescape/kubescape-operator $(cv KUBESCAPE) -n kubescape --create-namespace --wait --timeout 15m \
     --set clusterName="$(cat "$SIEM_STATE/k8s/cluster")" --set capabilities.continuousScan=enable
 }
 
@@ -79,7 +81,7 @@ s_tetragon() {
   fi
   touch "$SIEM_STATE/k8s/tetragon.on"; rm -f "$SIEM_STATE/k8s/tetragon.skipped"
   hm repo add cilium https://helm.cilium.io --force-update >/dev/null
-  hm upgrade --install tetragon cilium/tetragon -n kube-system --wait --timeout 15m
+  hm upgrade --install tetragon cilium/tetragon $(cv TETRAGON) -n kube-system --wait --timeout 15m
 }
 
 s_velero() {
@@ -126,7 +128,7 @@ schedules:
     schedule: "0 1 * * *"
     template: {ttl: "336h"}
 YAML
-  hm upgrade --install velero vmware-tanzu/velero -n velero --create-namespace --wait --timeout 15m -f "$v"
+  hm upgrade --install velero vmware-tanzu/velero $(cv VELERO) -n velero --create-namespace --wait --timeout 15m -f "$v"
   rm -f "$v"; rm -f "$SIEM_STATE/k8s/velero.skipped"
 }
 
@@ -204,6 +206,13 @@ emit_e2e() {
   kc -n default delete pod -l app=siem-e2e --ignore-not-found >/dev/null 2>&1 || true
   kc -n default run "$n" --labels=app=siem-e2e --image=busybox:1.36 --restart=Never -- sh -c 'cat /etc/shadow >/dev/null; sleep 30' >/dev/null 2>&1 || true
   kv_put "e2e/k8s/$(hostname -s)" "$n"
+}
+
+s_charts() { # record the exact chart versions installed, for the report and for pinning later
+  local list
+  list="$(hm list -A -o json | python3 -c 'import json,sys;print(", ".join(f"{r[\"name\"]} {r[\"chart\"]}" for r in json.load(sys.stdin)))')"
+  publish_fact k8s_charts "$list"
+  note "Helm charts installed: $list (pin them with HELM_CHART_* in versions.env)"
 }
 
 role_health() {
