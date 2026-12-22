@@ -5,7 +5,7 @@ English: [README.md](README.md)
 **Triển khai trọn bộ SIEM, XDR và SOC mã nguồn mở (Wazuh, Kafka, Vector, SeaweedFS, Suricata, Zeek, MISP, Shuffle, DFIR-IRIS, Velociraptor, Keycloak, OpenBao, Falco, Kyverno và hơn 30 công cụ khác) trên VM thông thường, từ một máy chủ bootstrap tạm thời: trình hướng dẫn cài đặt theo từng giai đoạn, gói Minimal / Full / Custom, mọi log đi qua hàng đợi Kafka, cài từ xa qua SSH, hardening theo CIS, tường lửa máy chủ tùy chọn, kiểm chứng đầu cuối, bản đồ topology trực tiếp, báo cáo cuối cùng và gỡ bỏ máy chủ bootstrap một cách an toàn.**
 
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
-![Version](https://img.shields.io/badge/version-0.2.0-informational)
+![Version](https://img.shields.io/badge/version-0.2.1-informational)
 ![Target OS](https://img.shields.io/badge/target-Ubuntu%2022.04%20%7C%2024.04%20%7C%20Debian%2012-E95420?logo=ubuntu&logoColor=white)
 ![Bootstrap](https://img.shields.io/badge/bootstrap-FastAPI%20%2B%20SQLite-009688?logo=fastapi&logoColor=white)
 ![Console](https://img.shields.io/badge/console-Next.js%20%2B%20Tailwind%20%2B%20shadcn%2Fui-000000?logo=nextdotjs&logoColor=white)
@@ -103,7 +103,7 @@ sequenceDiagram
 - **Trình hướng dẫn cài đặt theo giai đoạn** trên giao diện web và trong `siemctl design`: core, queue, HA, modules. Mỗi giai đoạn được khóa theo thứ tự; mở khóa một giai đoạn sẽ mở khóa các giai đoạn sau. Preset kích cỡ chỉ điền sẵn số lượng; mọi số lượng vẫn sửa được.
 - **Các gói**: **Minimal** (SIEM hoàn chỉnh nhỏ nhất), **Full** (mọi công cụ), **Custom** (chọn từng công cụ). Giao diện và `siemctl tools --package` hiển thị chính xác các công cụ mỗi gói sẽ cài, chia theo nhóm, cùng số máy, vCPU, RAM và đĩa cần dùng.
 - **Brownfield**: với từng thành phần, hỏi "đã có sẵn chưa?". Nhập địa chỉ và thông tin đăng nhập, kiểm tra kết nối, và nhận cấu hình cần áp dụng ở phía hệ thống của bạn (topic, user và ACL của Kafka; scrape job của Prometheus; queue consumer của Wazuh...).
-- **Mọi log đi qua hàng đợi.** Nguồn log -> Vector forwarder -> Kafka (RF 3, min ISR 2, 7 ngày) -> consumer trên từng Wazuh manager -> Wazuh, có giới hạn tốc độ để Wazuh không bao giờ bỏ những gì nó chưa kịp phân tích. Các luồng không thể đi qua hàng đợi được liệt kê kèm lý do.
+- **Mọi log đi qua hàng đợi.** Nguồn log -> Vector forwarder -> Kafka (RF 3, min ISR 2, 7 ngày) -> consumer trên từng Wazuh manager -> Wazuh, có một pacer trên mỗi manager để Wazuh không bao giờ bị nạp nhanh hơn tốc độ nó phân tích được. Các luồng không thể đi qua hàng đợi được liệt kê kèm lý do.
 - **Cài từ xa qua SSH** từ giao diện hoặc `siemctl remote`: kiểm tra và ghim host key ở lần đầu, thông tin đăng nhập chỉ nằm trong bộ nhớ, cài theo lô có thử lại và chạy tiếp, hộp thoại xác nhận cho mỗi lần cài.
 - **Hardening CIS bật mặc định** (`[Y/n]`) trên mọi node và trên máy bootstrap; hardening ứng dụng theo từng module; **danh sách cho phép nftables tùy chọn** dựng từ topology (`[y/N]`), không thể cắt phiên SSH của bạn.
 - **Dịch vụ chuẩn production**: unit systemd có chính sách khởi động lại, dịch vụ Docker `unless-stopped` và live restore, xoay vòng log, giới hạn file; mọi thứ tự chạy lại sau khi bị crash hay khởi động lại máy.
@@ -289,6 +289,8 @@ siemctl export-scripts --mode single --roles openbao --versions latest --out-dir
 
 Các cờ hữu ích trên node: `--list`, `--role a,b`, `--harden/--no-harden`, `--cis-level 1|2`, `--firewall/--no-firewall`, `--admin-cidr`, `--ssh-key-only`, `--deploy-mode auto|native|docker`, `--ship-logs yes|no`, `--forwarder auto|vector-N|direct`, `--versions pinned|latest`, `--sources a,b`, `--force`, `--no-wait`, `--skip-os-check`, `--verbose`.
 
+**Chạy lại và nâng cấp**: chạy lại trình cài đặt trên một node đã cài là an toàn: nó đăng ký lại bằng mật khẩu cài đặt, bỏ qua mọi bước đã xong và giữ nguyên các dịch vụ đang chạy. Để áp dụng một bản phát hành mới hơn cho node đã cài, chạy lại với `--force`, khi đó mọi bước được chạy lại bằng script mới (ví dụ, bản 0.2.1 chuyển các manager từ mỗi ngày một file spool sang một file duy nhất và đọc hết các file cũ trước). Thư mục dữ liệu bootstrap của bản cũ mở được ngay với máy chủ mới.
+
 **Chế độ phiên bản**: `pinned` (mặc định) cài các phiên bản trong [`node/versions.env`](node/versions.env) mà bản phát hành này đã được kiểm thử. `latest` cài bản ổn định mới nhất của từng thành phần tại thời điểm cài (không bao giờ là bản pre-release); chế độ này chưa được kiểm thử, giao diện sẽ cảnh báo, và báo cáo ghi chính xác các phiên bản đã dùng. Wazuh vẫn ở nhánh 4.14.
 
 ### Tường lửa máy chủ (tùy chọn)
@@ -306,13 +308,13 @@ Nó **không thể cắt phiên SSH của bạn**: kết nối đã thiết lậ
 ## Đường đi của log: mọi thứ qua hàng đợi
 
 ```
-nguồn log ──TLS──> Vector forwarder ──mTLS──> Kafka siem-logs ──mTLS──> queue consumer trên từng manager ──> file spool ──> Wazuh logcollector (giới hạn tốc độ) ──> analysisd ──> indexer
- (syslog 6514/5514,  (buffer trên đĩa,          (RF 3, min ISR 2,          (Vector, consumer group,              (file theo ngày,    (max_lines mỗi 2 giây,
-  HTTP 8088, rsyslog  forwarder dự phòng        12 partition, 7 ngày,      chỉ xác nhận sau khi                  giữ 3 ngày)         hàng đợi 220.000)
-  trên mọi node)      cho từng nguồn)           ACL theo từng client)      dòng log đã nằm trên đĩa)
+nguồn log ──TLS──> Vector forwarder ──mTLS──> Kafka siem-logs ──mTLS──> queue consumer ──> spool pacer ──> file spool ──> logcollector ──> analysisd ──> indexer
+ (syslog 6514/5514,  (buffer trên đĩa,          (RF 3, min ISR 2,          (Vector trên mỗi   (số dòng/giây    (một file,     (hàng đợi
+  HTTP 8088, rsyslog  forwarder dự phòng        12 partition, 7 ngày,      manager, buffer    cố định, ngừng   làm rỗng khi   220.000)
+  trên mọi node)      cho từng nguồn)           ACL theo từng client)      đĩa 1 GB)          đọc khi đầy)     đã đọc hết)
 ```
 
-- **Mọi nguồn có thể xếp hàng đều được xếp hàng**, ở mọi kích cỡ, kể cả `lab`. Trên mỗi Wazuh manager, một consumer Vector (group `siem-managers`) đọc topic và ghi ra một file spool theo ngày; logcollector của Wazuh đọc file đó với tốc độ có giới hạn (`manager_max_eps`, mặc định 4.500 sự kiện/giây mỗi manager). Khi log tới nhanh hơn tốc độ Wazuh phân tích được, chúng chờ trong spool và trong Kafka thay vì bị Wazuh bỏ đi. Với 3 manager trở lên, master (`wazuh-1`) không làm consumer, để dành sức cho API, việc enroll và các module cloud.
+- **Mọi nguồn có thể xếp hàng đều được xếp hàng**, ở mọi kích cỡ, kể cả `lab`. Trên mỗi Wazuh manager, một consumer Vector (group `siem-managers`) đọc topic và chuyển các dòng log cho `siem-spool-pacer`, tiến trình duy nhất được ghi vào file spool của manager, mỗi giây ghi tối đa `manager_max_eps` dòng (mặc định 4.500). logcollector của Wazuh đọc file đó theo thứ tự. Khi log tới nhanh hơn, pacer ngừng đọc, buffer đĩa 1 GB của Vector đầy dần và Vector ngừng lấy log, nên phần dồn nằm lại trong Kafka thay vì bị Wazuh bỏ đi. Pacer làm rỗng file khi logcollector đã đọc hết (trên `spool_rotate_mb`, 1 GB). Với 3 manager trở lên, master (`wazuh-1`) không làm consumer, để dành sức cho API, việc enroll và các module cloud.
 - **Mỗi nguồn log có một forwarder dự phòng**: rsyslog trên các node tự chuyển sang forwarder kế tiếp và giữ hàng đợi trên đĩa; thiết bị được khai báo hai địa chỉ forwarder. Không cần IP ảo.
 - **Cảnh báo**: độ trễ hàng đợi vượt `queue_lag_alert_events` (mặc định 1.000.000), một nguồn log im lặng quá lâu, một forwarder hoặc consumer ngừng chạy, đĩa sắp đầy, manager bỏ sự kiện khi phân tích.
 - **Lưu trữ**: các forwarder đồng thời ghi mọi sự kiện thô vào SeaweedFS (hoặc S3 của bạn) trong một bucket có **Object Lock** (`archive_lock_days`, mặc định 90 ngày, chỉ ghi một lần). Các indexer chụp snapshot hằng ngày vào một bucket có versioning.
@@ -337,10 +339,11 @@ Các dòng log trên máy (syslog, log ứng dụng, Suricata, Zeek, ClamAV/YARA
 | 6.000 sự kiện/giây | 180.000 / 180.000 | ~11 giây | 0 |
 | 9.000 sự kiện/giây (giới hạn 3.000 mỗi manager) | 270.000 / 270.000 | 12 giây | 0 |
 
-Hai phát hiện đã quyết định các giá trị mặc định:
+Ba phát hiện đã quyết định các giá trị mặc định:
 
-- **Wazuh âm thầm bỏ log khi bị nạp nhanh hơn tốc độ phân tích.** Khi đặt giới hạn mỗi manager quá cao (5.000 sự kiện/giây cho hai manager dùng chung 4 vCPU), tốc độ gửi từ 9.000 sự kiện/giây trở lên khiến analysisd bỏ khoảng 20 % sự kiện trong khi Kafka không hề báo độ trễ. Khi đặt giới hạn đúng bằng mức manager chịu được, cùng mức tải đó tới nơi đầy đủ: phần dư chờ trong spool. Vì vậy giới hạn phải bằng khoảng 70 % mức trần đo được của một manager. Một manager 4 vCPU riêng phân tích khoảng 6.500 sự kiện/giây (đã đo trước đây), nên mặc định là **4.500 sự kiện/giây mỗi manager**. Health check "analysis engine drops under 0.1 %" sẽ chuyển đỏ nếu một manager quá nhỏ.
-- **Hàng đợi mặc định của logcollector (1.024 dòng) làm rơi dòng log** ở mức vài nghìn sự kiện/giây, và một file spool được tạo sau khi logcollector khởi động thì bị bỏ qua phần đầu. Trình cài đặt đặt `logcollector.queue_size=220000` và `only-future-events no`, và kiểm tra các bộ đếm số dòng bị rơi.
+- **Wazuh âm thầm bỏ log khi bị nạp nhanh hơn tốc độ phân tích.** Khi đặt giới hạn mỗi manager quá cao (5.000 sự kiện/giây cho hai manager dùng chung 4 vCPU), tốc độ gửi từ 9.000 sự kiện/giây trở lên khiến analysisd bỏ khoảng 20 % sự kiện trong khi Kafka không hề báo độ trễ. Một manager 4 vCPU riêng phân tích khoảng 6.500 sự kiện/giây (đã đo trước đây); giới hạn mặc định **4.500 sự kiện/giây mỗi manager** là khoảng 70 % mức đó. Health check "analysis engine drops under 0.1 %" sẽ chuyển đỏ nếu một manager quá nhỏ.
+- **logcollector không tự giới hạn tốc độ.** `logcollector.max_lines` không phải là giới hạn tốc độ: 300.000 dòng dồn trong spool được đọc với khoảng 7.400 dòng/giây và analysisd bỏ khoảng một phần ba. Từ 0.2.1, giới hạn được áp trước spool bởi `siem-spool-pacer`: nó ghi tối đa `manager_max_eps` dòng mỗi giây và ngừng đọc từ Vector khi đi trước, nên phần dồn chờ trong Kafka. Cùng đợt dồn 300.000 dòng giờ tới nơi đầy đủ.
+- **Hàng đợi mặc định của logcollector (1.024 dòng) bỏ dòng** ở mức vài nghìn sự kiện/giây, và một file spool được tạo sau khi logcollector chạy sẽ được đọc từ vị trí lúc logcollector thấy nó lần đầu (có thể muộn tới 64 giây). Bộ cài đặt `logcollector.queue_size=220000` và `only-future-events no`, tạo sẵn file spool trước khi logcollector chạy, và kiểm tra các bộ đếm log bị bỏ.
 
 Kiểm thử sự cố (cùng bộ thử):
 
@@ -351,6 +354,19 @@ Kiểm thử sự cố (cùng bộ thử):
 | Tắt một forwarder khi đang nhận | Mọi sự kiện nó đã nhận đều tới nơi (buffer trên đĩa + xác nhận); bộ gửi thử không có cơ chế chuyển dự phòng, còn node thật sẽ chuyển sang forwarder dự phòng |
 | Client không có chứng chỉ, hoặc có chứng chỉ từ CA khác, trên 6514 và Kafka | Đều bị từ chối; không có gì tới manager (7/7 kiểm tra) |
 
+Kiểm thử độ ổn định cho 0.2.1 (cùng bộ thử, đếm theo mã sự kiện duy nhất, giao ít nhất một lần):
+
+| Kiểm thử | Kết quả |
+|---|---|
+| Tải đều 3.000 sự kiện/giây trong 30 phút (5,4 triệu sự kiện) | Wazuh không bỏ sự kiện nào, không container nào khởi động lại, bộ nhớ phẳng (manager ~940 MiB, consumer ~60 MiB, forwarder ~45 MiB, broker Kafka trong heap 512 MiB); phát hiện lỗi mất dòng lúc khởi động spool, đã sửa trong 0.2.1 |
+| Tải đều 3.000 sự kiện/giây trong 10 phút có pacer (1,8 triệu sự kiện) | 1.800.000 / 1.800.000, 0 bị bỏ, xả xong 6 giây sau khi gửi, không container nào khởi động lại |
+| Dồn 300.000 sự kiện một lúc | 300.000 / 300.000, 0 bị bỏ, xong trong 66 giây (trước 0.2.1: mất khoảng một phần ba) |
+| Tắt đột ngột (SIGKILL) một manager và consumer của nó trong 60 giây khi đang xả 100.000 sự kiện | 100.000 / 100.000, phần còn lại xong 13 giây sau khi bật lại; 383 dòng được giao hai lần |
+| Khởi động lại mọi container khi đang xả 100.000 sự kiện | 100.000 / 100.000, phần còn lại xong trong 5 giây; một lần chạy trước mất 733 sự kiện mà Wazuh đang xử lý lúc bị dừng |
+| Cài mới bootstrap bằng Docker, wizard theo giai đoạn, gói Minimal và Full | Cả hai đều apply được (8 máy / 36 vCPU và 20 máy / 90 vCPU); sau khi khởi động lại, server chờ khoá cho tới khi nhập passphrase |
+| Nâng cấp thư mục dữ liệu bootstrap từ 0.1.x (13f75aa) | 12 / 12 kiểm tra |
+| Chạy lại bộ cài trên node đã cài (script xuất ra, container) | Cả hai lần chạy lại thoát 0, bỏ qua các bước đã xong (30 và 8), Kafka vẫn chạy, cụm vẫn COMPLETE; cơ sở dữ liệu và log server không chứa mật khẩu cài đặt hay passphrase của kho bí mật |
+
 Cần chuẩn bị gì (trung bình 300 byte mỗi sự kiện, đỉnh khoảng gấp 3 lần trung bình):
 
 | Preset | Lượng log mỗi ngày | Tốc độ trung bình | Số manager | Đánh giá |
@@ -359,7 +375,7 @@ Cần chuẩn bị gì (trung bình 300 byte mỗi sự kiện, đỉnh khoảng
 | `medium` | ~100 GB | ~3.900/giây | 2 x 4.500/giây | Đủ; cao điểm kéo dài sẽ chờ trong Kafka |
 | `large` | ~300 GB | ~11.600/giây | **6** x 4.500/giây (27.000/giây) | Dư sức cho mức trung bình; cao điểm kéo dài chờ trong Kafka (7 ngày) |
 
-Lưu ý: những log mà consumer của một manager đã ghi vào spool của manager đó sẽ chờ ở đó nếu manager ngừng, và được xử lý khi nó quay lại (như trong kiểm thử). Nếu đĩa của một manager mất hẳn, phần spool chưa được đọc sẽ mất; phần này nhỏ khi cụm không bị dồn tải. Kho log thô trong S3 vẫn giữ một bản của mọi sự kiện.
+Lưu ý: những dòng log mà consumer của một manager đã lấy khỏi Kafka sẽ chờ trong buffer đĩa của Vector (tối đa 1 GB) và trong spool nếu manager ngừng, và được xử lý khi nó quay lại. Nếu đĩa của một manager mất hẳn, những dòng đó sẽ mất; khi cụm không bị dồn tải thì đó chỉ là vài giây lưu lượng. Nếu riêng tiến trình pacer bị crash, có thể mất phần đang trên đường tới nó (vài chục KB bộ đệm socket). Khi Wazuh khởi động lại, có thể mất các sự kiện analysisd đang xử lý đúng lúc đó. Kho log thô trong S3 vẫn giữ một bản của mọi sự kiện.
 
 | Preset | Indexer | Manager | Dashboard | Kafka | Forwarder | Lưu trữ đối tượng | Cảm biến | Canary |
 |---|---|---|---|---|---|---|---|---|
@@ -530,7 +546,7 @@ Sandbox: 4 vCPU, Docker, image chính thức của các dự án gốc; không c
 | Cấu hình Wazuh với image chính thức (module cloud, agent kiểm tra CA, ISM giữ dữ liệu, snapshot) | `wazuh-images-check.sh` | đạt (bản phát hành trước) |
 | Kiểm tra tĩnh: ShellCheck trên mọi script, pyflakes, build TypeScript của giao diện | - | sạch |
 
-Chưa kiểm thử trong sandbox (cần VM thật, quyền truy cập kernel hoặc những máy chủ mà sandbox chặn): cài đặt đầy đủ từ gói của mọi role trên VM Ubuntu và Debian thật, Kubernetes, bắt gói tin bằng Suricata/Zeek, và phần lớn công cụ ở giai đoạn 3 đến 6. Hãy coi chúng là **beta** và thử trong môi trường lab trước. Rất mong nhận được kết quả lab qua issue và pull request.
+Chưa kiểm thử trong sandbox (cần VM thật, quyền truy cập kernel hoặc những máy chủ mà sandbox chặn): cài đặt đầy đủ từ gói của mọi role trên VM Ubuntu và Debian thật, Kubernetes, bắt gói tin bằng Suricata/Zeek, và phần lớn công cụ ở giai đoạn 3 đến 6. Các kiểm thử độ ổn định chạy trên sandbox 4 vCPU, không phải trên manager riêng; khởi động lại máy thật có systemd, mất một node indexer và khôi phục snapshot chưa được thử. Hãy coi chúng là **beta** và thử trong môi trường lab trước. Rất mong nhận được kết quả lab qua issue và pull request.
 
 ## So sánh với các dự án tương tự
 

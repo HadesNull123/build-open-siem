@@ -218,7 +218,8 @@ def validate(d: dict, stage: str) -> tuple[list[str], list[str]]:
     elif stage == "ha":
         for s in spofs(d):
             if s["id"] not in d.get("accepted_spof", []):
-                errs.append(f"{s['label']}: {s['count']} of {s['need']}. {s['why']} Go back to add machines or accept it.")
+                errs.append(f"{s['label']}: {s['count']} of {s['need']}. {s['why']} Go back to add machines or accept it "
+                            f"(siemctl design accept-spof {s['id']}, or all).")
     elif stage == "modules":
         if d["package"] not in PACKAGES:
             errs.append("Pick a package: minimal, full or custom")

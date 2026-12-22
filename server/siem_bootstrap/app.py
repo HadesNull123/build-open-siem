@@ -1033,7 +1033,8 @@ def create_app(data_dir: Path, node_dir: Path = NODE_DIR, background: bool = Tru
         d = design_get()
         need_editable(d, "ha")
         known = {x["id"] for x in wizard.spofs(d)}
-        d["accepted_spof"] = [x for x in body.get("accept", []) if x in known]
+        want = body.get("accept", [])
+        d["accepted_spof"] = sorted(known) if want == ["all"] else [x for x in want if x in known]
         return design_save(d)
 
     @app.post("/ui/api/design/stage/{stage}/{action}", dependencies=[Depends(require_admin)])

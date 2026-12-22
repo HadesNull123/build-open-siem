@@ -3,6 +3,8 @@
 #   ramp     : 30 s at increasing rates; time for the backlog to drain after each step, drops
 #   burst N  : N events as fast as possible; ingest rate into the queue, drain time, processing rate
 #   kill-manager | kill-broker | kill-forwarder : a failure during a burst, then the count
+#   soak RATE MINUTES : steady load; every minute: lag, drops, spool and memory per container; then the count
+#   restart-all N    : N events into the forwarders, then every container restarted during the drain
 # Every event is a numbered sshd line; "delivered" counts unique events that raised an alert on a manager.
 set -uo pipefail
 R="$(cd "$(dirname "$0")" && pwd)/pipeline-rig.sh"
@@ -11,7 +13,7 @@ drops() { # analysis engine drops + logcollector drops on the spool, both manage
   local i t=0 x
   for i in 1 2; do
     x="$(docker exec "rig-mgr-$i" grep -E "^events_dropped=" /var/ossec/var/run/wazuh-analysisd.state 2>/dev/null | tr -dc 0-9)"; t=$((t + ${x:-0}))
-    x="$(docker exec "rig-mgr-$i" python3 -c "import json;d=json.load(open('/var/ossec/var/run/wazuh-logcollector.state'));print(sum(t['drops'] for f in d['global']['files'] if 'siem-2' in f['location'] for t in f['targets']))" 2>/dev/null)"
+    x="$(docker exec "rig-mgr-$i" python3 -c "import json;d=json.load(open('/var/ossec/var/run/wazuh-logcollector.state'));print(sum(t['drops'] for f in d['global']['files'] if 'siem-queue' in f['location'] for t in f['targets']))" 2>/dev/null)"
     t=$((t + ${x:-0}))
   done
   echo "$t"
@@ -28,7 +30,7 @@ wait_all() { # wait_all RUN N TIMEOUT: seconds until N delivered (or the timeout
 }
 restart_mgr() { # the logcollector counters restart from 0 with the manager
   docker start "rig-mgr-$1" >/dev/null; sleep 20; docker exec "rig-mgr-$1" /var/ossec/bin/wazuh-control restart >/dev/null 2>&1
-  docker start "rig-cons-$1" >/dev/null
+  bash "$R" pacer "$1"; docker start "rig-cons-$1" >/dev/null
 }
 
 case "${1:-}" in
@@ -70,5 +72,31 @@ case "${1:-}" in
     sleep 5; docker start rig-fwd-1 >/dev/null; wait $s
     sleep 60; d="$(delivered "$run")"
     echo "kill-forwarder: delivered $d/$n (the test sender does not fail over; rsyslog on real nodes sends to the next forwarder and keeps its own disk queue)" ;;
-  *) sed -n '2,7p' "$0"; exit 2 ;;
+  soak)
+    rate="${2:-3000}"; mins="${3:-30}"; n=$((rate * 60 * mins)); run="soak-$RANDOM"; d0="$(drops)"
+    started="$(docker ps --filter name=rig- --format '{{.Names}}' | sort | xargs docker inspect --format '{{.Name}} {{.State.StartedAt}}')"
+    (RUN=$run bash "$R" send "$n" "$rate" >/tmp/soak-send.log 2>&1) & s=$!
+    echo "elapsed min | kafka lag | Wazuh drops | spool MB (mgr-1, mgr-2) | memory MiB (kafka-1, fwd-1, cons-1, mgr-1)"
+    t0=$SECONDS
+    while kill -0 "$s" 2>/dev/null; do
+      sleep 60
+      sp="$(for i in 1 2; do du -sm "${RIG_DIR:-/tmp/bos-rig}/mgr-$i/spool" 2>/dev/null | cut -f1; done | paste -sd, -)"
+      mem="$(docker stats --no-stream --format '{{.Name}} {{.MemUsage}}' rig-kafka-1 rig-fwd-1 rig-cons-1 rig-mgr-1 \
+             | awk '{v=$2; if (v ~ /GiB/) {sub("GiB","",v); v*=1024} else sub("MiB","",v); printf "%s%d", (NR>1?",":""), v}')"
+      echo "$(( (SECONDS - t0) / 60 )) | $(bash "$R" lag | awk '{print $3}') | $(( $(drops) - d0 )) | $sp | $mem"
+    done
+    cat /tmp/soak-send.log
+    t="$(wait_all "$run" "$n" 1800)"
+    now="$(docker ps --filter name=rig- --format '{{.Names}}' | sort | xargs docker inspect --format '{{.Name}} {{.State.StartedAt}}')"
+    [[ "$started" == "$now" ]] && echo "no container restarted during the soak" || echo "a container restarted during the soak"
+    echo "soak $rate/s for $mins min: delivered $(delivered "$run")/$n, drained ${t} s after the send, Wazuh drops $(( $(drops) - d0 ))" ;;
+  restart-all)
+    n="${2:-60000}"; run="ra-$RANDOM"
+    RUN=$run bash "$R" send "$n" 0 >/dev/null; sleep 3
+    echo "sent $n; restarting every container during the drain (delivered so far $(delivered "$run"))"
+    docker ps --filter name=rig- --format '{{.Names}}' | xargs docker restart >/dev/null
+    sleep 25; for i in 1 2; do docker exec "rig-mgr-$i" /var/ossec/bin/wazuh-control restart >/dev/null 2>&1 || true
+      bash "$R" pacer "$i"; docker restart "rig-cons-$i" >/dev/null; done   # systemd starts these on a node
+    t="$(wait_all "$run" "$n" 1800)"; echo "restart-all: delivered $(delivered "$run")/$n, all in ${t} s after the restart" ;;
+  *) sed -n '2,9p' "$0"; exit 2 ;;
 esac

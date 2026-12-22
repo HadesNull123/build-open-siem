@@ -71,7 +71,7 @@ XML
 
 # Local rules and decoders for the sources the installer wires in
 # Queue consumer: when the cluster has Kafka, this manager reads siem-logs itself (consumer group
-# siem-managers) into a daily spool file that its own logcollector reads. Nothing travels over the network
+# siem-managers) into one spool file that its own logcollector reads. Nothing travels over the network
 # after Kafka, so a manager crash or restart loses no log: Kafka keeps what was not written yet, the spool
 # keeps what logcollector has not read yet. logcollector reads at most manager_max_eps lines per second,
 # which protects the analysis engine. With 3 or more managers the master (wazuh-1) does not consume.
@@ -81,24 +81,39 @@ consumes_queue() {
 }
 s_queue_consumer() {
   consumes_queue || { echo "This manager does not read the queue"; return 0; }
-  local bs eps keep
+  local bs eps
   note "Waiting for the Kafka topic siem-logs"
   bs="$(kafka_servers)" || die "Kafka never became ready"
   install_vector
   vector_tls
   kafka_client_prepare
-  install -d -o vector -g wazuh -m 750 "$SPOOL"
+  install -d -o vector -g wazuh -m 2750 "$SPOOL"   # setgid: a file the pacer creates stays readable by wazuh
+  spool_drain_old
+  # The file must exist before logcollector starts: a file that appears later is read from the position it
+  # has when logcollector first sees it (up to a minute later), and the lines written before are skipped
+  # (measured in tests/pipeline-load-test.sh soak)
+  [[ -e "$SPOOL/siem-queue.log" ]] || install -o vector -g wazuh -m 640 /dev/null "$SPOOL/siem-queue.log"
+  eps="$(plan_opt manager_max_eps)"; eps="${eps:-4500}"
+  spool_pacer_install "$eps"
   vector_consumer_yaml "$bs" "$SPOOL" >/etc/vector/vector.yaml
   chown root:vector /etc/vector/vector.yaml; chmod 640 /etc/vector/vector.yaml
   vector_validate /etc/vector/vector.yaml
   vector_unit_dropin
   svc_start vector
-  # logcollector reads the spool; max_lines per 2-second loop caps the rate into the analysis engine
-  eps="$(plan_opt manager_max_eps)"; eps="${eps:-4500}"
+  # logcollector reads as fast as it can; the pacer above is what limits the rate.
   # queue_size: logcollector reads up to max_lines per 2-second loop into its output queue; the default queue
   # (1024 lines) overflows and drops lines at a few thousand events/s (measured in tests/pipeline-rig.sh)
   sed -i '/^logcollector\.max_lines=/d; /^logcollector\.queue_size=/d' "$OSSEC/etc/local_internal_options.conf"
   printf 'logcollector.max_lines=%s\nlogcollector.queue_size=220000\n' "$(( eps * 2 ))" >>"$OSSEC/etc/local_internal_options.conf"
+  # Replace the block on every run, so a node installed by an older release (one file per day) is moved to
+  # the single spool file; Vector and logcollector both restart below
+  python3 - "$OSSEC/etc/ossec.conf" <<'PY'
+import re, sys
+p = sys.argv[1]
+s = open(p).read()
+s = re.sub(r"\n*<ossec_config>\s*<!-- siem-installer: queue spool.*?</ossec_config>\n?", "\n", s, flags=re.S)
+open(p, "w").write(s)
+PY
   if ! grep -q 'siem-installer: queue spool' "$OSSEC/etc/ossec.conf"; then
     cat >>"$OSSEC/etc/ossec.conf" <<XML
 
@@ -106,20 +121,13 @@ s_queue_consumer() {
   <!-- siem-installer: queue spool (Kafka siem-logs written by the local Vector consumer) -->
   <localfile>
     <log_format>syslog</log_format>
-    <location>$SPOOL/siem-%Y-%m-%d.log</location>
-    <!-- read from the stored position after a restart, and from the start of a new day's file -->
+    <location>$SPOOL/siem-queue.log</location>
+    <!-- one file, written only by siem-spool-pacer at a fixed rate and emptied by it once fully read -->
     <only-future-events>no</only-future-events>
   </localfile>
 </ossec_config>
 XML
   fi
-  # Spool files are kept spool_keep_days (default 3) after logcollector has read them
-  keep="$(plan_opt spool_keep_days)"; keep="${keep:-3}"
-  cat >/etc/cron.daily/siem-queue-spool <<CRON
-#!/bin/sh
-find $SPOOL -name 'siem-*.log' -mtime +$keep -delete
-CRON
-  chmod 755 /etc/cron.daily/siem-queue-spool
   (cd "$OSSEC" && bin/wazuh-logcollector -t) || die "Wazuh refused the spool configuration"
   svc_start wazuh-manager
   publish_fact queue_consumer "$(hostname -s): Kafka $(kafka_topic) -> $SPOOL -> logcollector (max $eps events/s)"
@@ -340,6 +348,71 @@ analysisd_drops_ok() {
   awk -F"'" '/^events_received=/{r=$2} /^events_dropped=/{d=$2} END {printf "received %d, dropped %d\n", r, d; exit (r > 0 && d * 1000 > r) ? 1 : 0}' "$f"
 }
 
+# Upgrade from the one-file-per-day spool: stop the consumer, let logcollector finish the old files, then
+# remove them (their lines are in the indexer by then). The backlog waits in Kafka meanwhile.
+spool_drain_old() {
+  compgen -G "$SPOOL/siem-2*.log" >/dev/null || return 0
+  note "Finishing the old daily spool files before switching to one file"
+  systemctl stop vector 2>/dev/null || true
+  local f end=$((SECONDS + 900)) left
+  while ((SECONDS < end)); do
+    left=0
+    for f in "$SPOOL"/siem-2*.log; do
+      python3 - "$OSSEC/queue/logcollector/file_status.json" "$f" <<'PY' || left=1
+import json, os, sys
+try:
+    files = json.load(open(sys.argv[1])).get("files", [])
+except (OSError, ValueError):
+    files = []
+off = next((int(x.get("offset", 0)) for x in files if x.get("path") == sys.argv[2]), -1)
+sys.exit(0 if off >= os.path.getsize(sys.argv[2]) else 1)
+PY
+    done
+    ((left == 0)) && break
+    sleep 10
+  done
+  ((left == 0)) || warn "logcollector had not finished the old spool files after 15 minutes; keeping them in $SPOOL"
+  ((left == 0)) && rm -f "$SPOOL"/siem-2*.log
+  return 0
+}
+
+# One spool file read in order: a day-named file would be switched at midnight while logcollector is still
+# behind, and the end of the old file would never be read. siem-spool-pacer is its only writer: it appends at
+# most manager_max_eps lines per second (logcollector itself has no rate limit) and empties the file once
+# logcollector has read all of it.
+spool_pacer_install() { # spool_pacer_install EPS
+  local rot; rot="$(plan_opt spool_rotate_mb)"
+  install -m 755 "$SIEM_HOME/bundle/lib/spool-pacer.py" /usr/local/sbin/siem-spool-pacer
+  rm -f /etc/cron.daily/siem-queue-spool
+  printf 'PACER_EPS=%s\nSPOOL_FILE=%s/siem-queue.log\nSPOOL_ROTATE_MB=%s\n' "$1" "$SPOOL" "${rot:-1024}" \
+    >/etc/default/siem-spool-pacer
+  chmod 644 /etc/default/siem-spool-pacer
+  cat >/etc/systemd/system/siem-spool-pacer.service <<'UNIT'
+[Unit]
+Description=Write the Wazuh queue spool at the rate the manager can analyse (siem-installer)
+Before=vector.service
+After=network.target
+
+[Service]
+User=vector
+Group=vector
+SupplementaryGroups=wazuh
+EnvironmentFile=/etc/default/siem-spool-pacer
+ExecStart=/usr/bin/python3 /usr/local/sbin/siem-spool-pacer
+Restart=always
+RestartSec=2s
+NoNewPrivileges=yes
+ProtectSystem=full
+ProtectHome=yes
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+  chmod 644 /etc/systemd/system/siem-spool-pacer.service
+  svc_start siem-spool-pacer
+  wait_port 5140 30 || die "siem-spool-pacer did not start"
+}
+
 spool_drops_ok() {
   python3 - "$OSSEC/var/run/wazuh-logcollector.state" <<'PY'
 import json, sys
@@ -368,6 +441,8 @@ role_health() {
     hc_http "queue consumer (Vector) healthy" http://127.0.0.1:8686/health
     hc "queue spool directory present and owned by vector" bash -c "[[ \$(stat -c %U $SPOOL) == vector ]]"
     hc "logcollector dropped no line of the queue spool" spool_drops_ok
+    hc_svc siem-spool-pacer
+    hc_port 5140
   fi
   if [[ "$(role_ordinal wazuh-server)" == 1 ]]; then e2e_flows; fi
   if ((n > 1)); then

@@ -237,7 +237,7 @@ DEFAULT_OPTIONS = {
     # Agents, cloud APIs and SaaS APIs never go through Kafka: see "Choosing the log path" in the README.
     "log_path": "auto",
     # Vector disk buffer per sink, in GB (keeps logs while the managers or Kafka are unreachable)
-    "vector_buffer_gb": 20, "forwarder_max_eps": 0, "manager_max_eps": 4500, "spool_keep_days": 3, "avg_event_bytes": 300, "queue_lag_alert_events": 1000000, "archive_lock_days": 90, "snapshot_fs_path": "",
+    "vector_buffer_gb": 20, "forwarder_max_eps": 0, "manager_max_eps": 4500, "spool_rotate_mb": 1024, "avg_event_bytes": 300, "queue_lag_alert_events": 1000000, "archive_lock_days": 90, "snapshot_fs_path": "",
     # Days alerts stay in the indexer before the ISM policy deletes them (the archive keeps raw logs longer)
     "hot_retention_days": 90,
     # Days of daily indexer snapshots to keep (only when an S3 snapshot repository is configured)

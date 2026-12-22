@@ -802,7 +802,8 @@ def main() -> None:
                        formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("action", choices=["show", "tier", "package", "counts", "hosts", "existing", "check", "settings",
                                       "accept-spof", "lock", "unlock", "apply"])
-    p.add_argument("value", nargs="?", default="", help="tier name, package, role=count list, component or stage")
+    p.add_argument("value", nargs="?", default="", help="tier name, package, role=count list, component, stage, "
+                   "or for accept-spof a comma separated list of ids (or all)")
     p.add_argument("--remove", action="store_true", help="with 'existing': install the component instead")
     p.add_argument("--json", action="store_true")
     p.add_argument("--yes", action="store_true", help="answer yes to the confirmation")

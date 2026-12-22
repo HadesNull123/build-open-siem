@@ -137,7 +137,8 @@ This is the design the installer implements (version 0.2.0).
 | Forwarder -> Kafka | Vector with a 20 GB disk buffer (`vector_buffer_gb`), mutual TLS | Blocks when full, never drops |
 | Kafka | Topic `siem-logs`: 12 partitions, RF 3, min ISR 2, 7 days, ACLs per client | One broker can be lost without losing writes |
 | Kafka -> manager | Vector consumer on each manager (group `siem-managers`), acknowledgements only after the line is written | The offset is committed only once the line is on the manager's disk |
-| Spool -> analysis | Daily spool file read by Wazuh logcollector at `manager_max_eps` (default 4,500/s: 70 % of the measured ceiling), queue 220,000, `only-future-events no` | Excess waits in the spool and in Kafka; drop counters are health checks |
+| Consumer -> spool | `siem-spool-pacer`, the only writer of one spool file, appends at most `manager_max_eps` lines/s (default 4,500: 70 % of the measured ceiling); Vector keeps a 1 GB disk buffer in front of it | When the pacer is full it stops reading, the buffer fills, Vector stops consuming: the backlog stays in Kafka. logcollector has no rate limit of its own (`max_lines` only takes turns between files) |
+| Spool -> analysis | Wazuh logcollector reads the file in order, queue 220,000, `only-future-events no`; the file exists before logcollector starts | The pacer empties the file once logcollector has read all of it; drop counters are health checks |
 
 With three or more managers, the master (`wazuh-1`) does not consume, so the API, agent enrollment and the cloud modules are not slowed down by log analysis.
 

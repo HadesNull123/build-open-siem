@@ -3,6 +3,36 @@
 All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses [Semantic Versioning](https://semver.org/).
 
+## [0.2.1] - 2026-12-22
+
+### Fixed
+- Bursts were partly dropped inside Wazuh: `logcollector.max_lines` is not a rate limit (it only takes turns
+  between files), so a backlog in the spool reached the analysis engine at full speed. In a 300,000-event
+  burst, about a third was dropped. The new `siem-spool-pacer` is the only writer of the spool and appends at
+  most `manager_max_eps` lines per second; when it is full it stops reading, Vector's disk buffer fills and
+  the backlog stays in Kafka. Same burst after the fix: 300,000 / 300,000, no drop.
+- Queue spool on the Wazuh managers: one file per day could lose logs at midnight (logcollector switched to
+  the new file while still behind on the old one) and grew without limit. Now one file, `siem-queue.log`,
+  read in order and emptied by the pacer once logcollector has read all of it.
+- The spool file is created before logcollector starts: a file that appeared later was read from the
+  position it had when logcollector first saw it, so up to a minute of logs after a fresh start was skipped
+  (1.7 % of a 30-minute soak).
+- Kafka ACLs gave selftest nodes no access, so their "node -> Kafka over mTLS" check never passed and the
+  cluster stayed in VERIFYING. Selftest hosts now get write, read and describe on `siem-healthcheck` only.
+- A crashing manager could lose what was in its socket buffers (2,443 of 100,000 events in a kill test with
+  64 KB buffers). The consumer and pacer buffers are now 16 KB; the same test delivered 100,000 / 100,000.
+
+### Added
+- `siem-spool-pacer` service on each queue-consuming manager, with health checks; Vector consumer with a
+  1 GB disk buffer in front of it. Option `spool_rotate_mb` (default 1024).
+- Upgrade path: a manager installed with daily spool files finishes them before switching (`--force` re-run).
+- `siemctl design accept-spof all`; the HA stage error names the id to accept.
+- Tests: soak and restart-all modes in `pipeline-load-test.sh`, `upgrade-test.py`, re-run (idempotency)
+  step in `e2e-containers.sh`.
+
+### Changed
+- Container health check ignores proxy settings.
+
 ## [0.2.0] - 2026-12-22
 
 ### Added

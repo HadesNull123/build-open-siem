@@ -5,7 +5,7 @@ Tiếng Việt: [README_vi.md](README_vi.md)
 **Deploy a complete open-source SIEM, XDR and SOC stack (Wazuh, Kafka, Vector, SeaweedFS, Suricata, Zeek, MISP, Shuffle, DFIR-IRIS, Velociraptor, Keycloak, OpenBao, Falco, Kyverno and 30+ more) on plain VMs, from one temporary bootstrap server: a staged setup wizard, Minimal / Full / Custom packages, every log through a Kafka queue, remote install over SSH, CIS hardening, an optional host firewall, end-to-end verification, a live topology map, a final report, and a safe decommission of the bootstrap server.**
 
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
-![Version](https://img.shields.io/badge/version-0.2.0-informational)
+![Version](https://img.shields.io/badge/version-0.2.1-informational)
 ![Target OS](https://img.shields.io/badge/target-Ubuntu%2022.04%20%7C%2024.04%20%7C%20Debian%2012-E95420?logo=ubuntu&logoColor=white)
 ![Bootstrap](https://img.shields.io/badge/bootstrap-FastAPI%20%2B%20SQLite-009688?logo=fastapi&logoColor=white)
 ![Console](https://img.shields.io/badge/console-Next.js%20%2B%20Tailwind%20%2B%20shadcn%2Fui-000000?logo=nextdotjs&logoColor=white)
@@ -103,7 +103,7 @@ sequenceDiagram
 - **Staged setup wizard** in the web console and in `siemctl design`: core, queue, HA, modules. Each stage is locked in order; unlocking a stage unlocks the later ones. Size presets only pre-fill the counts; every count stays editable.
 - **Packages**: **Minimal** (the smallest complete SIEM), **Full** (every tool), **Custom** (pick each tool). The console and `siemctl tools --package` show the exact tools each package installs, grouped by category, with the machines, vCPU, RAM and disk it needs.
 - **Brownfield**: for each component, "already have it?" Give its address and credentials, test the connection, and get the settings to apply on your side (Kafka topic, user and ACLs; Prometheus scrape jobs; Wazuh queue consumer...).
-- **Every log through a queue.** Sources -> Vector forwarders -> Kafka (RF 3, min ISR 2, 7 days) -> a consumer on each Wazuh manager -> Wazuh, with a rate cap so Wazuh never drops what it cannot analyse. The flows that cannot be queued are listed with the reason.
+- **Every log through a queue.** Sources -> Vector forwarders -> Kafka (RF 3, min ISR 2, 7 days) -> a consumer on each Wazuh manager -> Wazuh, with a pacer on each manager so Wazuh is never fed faster than it can analyse. The flows that cannot be queued are listed with the reason.
 - **Remote install over SSH** from the console or `siemctl remote`: host key checked and pinned on first use, credentials in memory only, batches with retry and resume, a confirmation dialog for every install.
 - **CIS hardening on by default** (`[Y/n]`) on every node and on the bootstrap host; per-module application hardening; an **optional nftables allow-list** built from the topology (`[y/N]`), that cannot cut your SSH session.
 - **Production services**: systemd units with restart policies, Docker services with `unless-stopped` and live restore, log rotation, file limits; everything comes back after a crash or a reboot.
@@ -289,6 +289,8 @@ siemctl export-scripts --mode single --roles openbao --versions latest --out-dir
 
 Useful node flags: `--list`, `--role a,b`, `--harden/--no-harden`, `--cis-level 1|2`, `--firewall/--no-firewall`, `--admin-cidr`, `--ssh-key-only`, `--deploy-mode auto|native|docker`, `--ship-logs yes|no`, `--forwarder auto|vector-N|direct`, `--versions pinned|latest`, `--sources a,b`, `--force`, `--no-wait`, `--skip-os-check`, `--verbose`.
 
+**Re-running and upgrading**: running the installer again on an installed node is safe: it registers again with the install password, skips every step already done and leaves the services running. To apply a newer release to an installed node, re-run it with `--force`, which repeats every step with the new scripts (for example, 0.2.1 moves the managers from one spool file per day to a single file and drains the old files first). A bootstrap data directory from an older release opens with the new server as it is.
+
 **Version mode**: `pinned` (default) installs the versions in [`node/versions.env`](node/versions.env) that this release was tested with. `latest` installs the newest stable release of each component at install time (never a pre-release); it is untested, the console warns, and the report lists the exact versions used. Wazuh stays on the 4.14 branch.
 
 ### Host firewall (optional)
@@ -306,13 +308,13 @@ It **cannot cut your SSH session**: established connections are always accepted,
 ## The log pipeline: everything through a queue
 
 ```
-log sources ──TLS──> Vector forwarders ──mTLS──> Kafka siem-logs ──mTLS──> queue consumer on each manager ──> spool file ──> Wazuh logcollector (rate cap) ──> analysisd ──> indexer
- (syslog 6514/5514,     (disk buffer,               (RF 3, min ISR 2,          (Vector, consumer group,          (daily file,      (max_lines per 2 s,
-  HTTP 8088, rsyslog     backup forwarder           12 partitions, 7 days,      acknowledged only after           kept 3 days)       queue 220,000)
-  on every node)         per source)                ACLs per client)            the line is on disk)
+log sources ──TLS──> Vector forwarders ──mTLS──> Kafka siem-logs ──mTLS──> queue consumer ──> spool pacer ──> spool file ──> logcollector ──> analysisd ──> indexer
+ (syslog 6514/5514,     (disk buffer,               (RF 3, min ISR 2,          (Vector on each    (fixed lines/s,  (one file,     (queue
+  HTTP 8088, rsyslog     backup forwarder           12 partitions, 7 days,      manager, 1 GB      stops reading    emptied once   220,000)
+  on every node)         per source)                ACLs per client)            disk buffer)       when full)       fully read)
 ```
 
-- **Every source that can be queued is queued**, in every tier, `lab` included. On each Wazuh manager a Vector consumer (group `siem-managers`) reads the topic and writes a daily spool file; Wazuh's logcollector reads that file at a capped rate (`manager_max_eps`, default 4,500 events/s per manager). When logs arrive faster than Wazuh can analyse them, they wait in the spool and in Kafka instead of being dropped by Wazuh. With 3 or more managers, the master (`wazuh-1`) does not consume, so it stays free for the API, enrollment and the cloud modules.
+- **Every source that can be queued is queued**, in every tier, `lab` included. On each Wazuh manager a Vector consumer (group `siem-managers`) reads the topic and hands the lines to `siem-spool-pacer`, the only writer of the manager's spool file, which appends at most `manager_max_eps` lines per second (default 4,500). Wazuh's logcollector reads that file in order. When logs arrive faster, the pacer stops reading, Vector's 1 GB disk buffer fills and Vector stops consuming, so the backlog waits in Kafka instead of being dropped by Wazuh. The pacer empties the file once logcollector has read all of it (above `spool_rotate_mb`, 1 GB). With 3 or more managers, the master (`wazuh-1`) does not consume, so it stays free for the API, enrollment and the cloud modules.
 - **Each log source gets a backup forwarder**: rsyslog on the nodes fails over to the next forwarder and keeps a disk queue; devices are given two forwarder addresses. No virtual IP.
 - **Alerts**: queue lag above `queue_lag_alert_events` (default 1,000,000), a log source silent for too long, a forwarder or consumer down, a disk filling, analysis drops on a manager.
 - **Archive**: forwarders also write every raw event to SeaweedFS (or your S3) in a bucket with **Object Lock** (`archive_lock_days`, default 90, write once). The indexers snapshot daily to a versioned bucket.
@@ -337,10 +339,11 @@ Measured in the sandbox (official Wazuh 4.14.12 image, Kafka 4.4.0, Vector 0.51.
 | 6,000 events/s | 180,000 / 180,000 | ~11 s | 0 |
 | 9,000 events/s (cap 3,000 per manager) | 270,000 / 270,000 | 12 s | 0 |
 
-Two findings shaped the defaults:
+Three findings shaped the defaults:
 
-- **Wazuh drops silently when it is fed faster than it can analyse.** With the per-manager cap set too high (5,000 events/s for two managers sharing 4 vCPU), offered rates of 9,000 events/s and more made analysisd drop about 20 % of events while Kafka showed no lag. With the cap at what the manager sustains, the same load arrived complete: the excess waited in the spool. So the cap must be about 70 % of the measured ceiling of one manager. A dedicated 4 vCPU manager analyses about 6,500 events/s (measured earlier), hence the default of **4,500 events/s per manager**. The health check "analysis engine drops under 0.1 %" turns red if a manager is too small.
-- **logcollector's default queue (1,024 lines) drops lines** at a few thousand events/s, and a spool file created after logcollector started was skipped from its beginning. The installer sets `logcollector.queue_size=220000` and `only-future-events no`, and checks the drop counters.
+- **Wazuh drops silently when it is fed faster than it can analyse.** With the per-manager cap set too high (5,000 events/s for two managers sharing 4 vCPU), offered rates of 9,000 events/s and more made analysisd drop about 20 % of events while Kafka showed no lag. A dedicated 4 vCPU manager analyses about 6,500 events/s (measured earlier); the default cap of **4,500 events/s per manager** is about 70 % of that. The health check "analysis engine drops under 0.1 %" turns red if a manager is too small.
+- **logcollector has no rate limit of its own.** `logcollector.max_lines` is not one: a backlog of 300,000 lines in the spool was read at about 7,400 lines/s and analysisd dropped about a third of it. Since 0.2.1 the cap is enforced before the spool by `siem-spool-pacer`, which writes at most `manager_max_eps` lines per second and stops reading from Vector when it is ahead, so a backlog waits in Kafka instead. The same 300,000-line burst now arrives complete.
+- **logcollector's default queue (1,024 lines) drops lines** at a few thousand events/s, and a spool file created after logcollector started is read from where it stands when logcollector first sees it (up to 64 s later). The installer sets `logcollector.queue_size=220000` and `only-future-events no`, creates the spool file before logcollector starts, and checks the drop counters.
 
 Failure tests (same rig):
 
@@ -351,6 +354,19 @@ Failure tests (same rig):
 | A forwarder killed while receiving | Every event it had accepted was delivered (disk buffer + acknowledgements); the test sender has no failover, real nodes switch to the backup forwarder |
 | Clients without a certificate, or with one from another CA, on 6514 and on Kafka | All refused; nothing reached a manager (7/7 checks) |
 
+Stability tests for 0.2.1 (same rig, at least once delivery counted by unique event id):
+
+| Test | Result |
+|---|---|
+| Soak at 3,000 events/s for 30 minutes (5.4 million events) | 0 drops by Wazuh, no container restarted, memory flat (manager ~940 MiB, consumer ~60 MiB, forwarder ~45 MiB, Kafka broker within its 512 MiB heap); found the spool start-up loss fixed in 0.2.1 |
+| Soak at 3,000 events/s for 10 minutes with the pacer (1.8 million events) | 1,800,000 / 1,800,000, 0 drops, drained 6 s after the send, no container restarted |
+| Burst of 300,000 events at once | 300,000 / 300,000, 0 drops, done in 66 s (before 0.2.1: about a third dropped) |
+| A manager and its consumer killed (SIGKILL) for 60 s during a 100,000-event drain | 100,000 / 100,000, the rest in 13 s after the restart; 383 lines delivered twice |
+| Every container restarted during a 100,000-event drain | 100,000 / 100,000, the rest in 5 s; one earlier run lost 733 events that Wazuh was processing when it was stopped |
+| Fresh Docker bootstrap, staged wizard, Minimal and Full packages | Both applied (8 machines / 36 vCPU and 20 machines / 90 vCPU); after a restart the server waits locked for the passphrase |
+| Upgrade of a bootstrap data directory from 0.1.x (13f75aa) | 12 / 12 checks |
+| Installers run again on installed nodes (exported scripts, containers) | Both re-runs exit 0, finished steps skipped (30 and 8), Kafka kept running, cluster still COMPLETE; the database and the server log hold no install password or vault passphrase |
+
 What to plan for (average 300 bytes per event, peaks about 3 times the average):
 
 | Preset | Daily volume | Average rate | Managers | Verdict |
@@ -359,7 +375,7 @@ What to plan for (average 300 bytes per event, peaks about 3 times the average):
 | `medium` | ~100 GB | ~3,900/s | 2 x 4,500/s | Fits; long peaks wait in Kafka |
 | `large` | ~300 GB | ~11,600/s | **6** x 4,500/s (27,000/s) | Fits the average with headroom; sustained peaks wait in Kafka (7 days) |
 
-Note: logs that a manager's consumer has already written to that manager's spool wait there if the manager stops, and are delivered when it comes back (as in the test). If a manager's disk is lost for good, the part of its spool not yet read is lost; it is small when the cluster is not backlogged. The raw archive in S3 keeps a copy of every event.
+Note: lines that a manager's consumer has already taken from Kafka wait in its Vector disk buffer (at most 1 GB) and in its spool if the manager stops, and are delivered when it comes back. If a manager's disk is lost for good, those lines are lost; it is a few seconds of traffic when the cluster is not backlogged. A crash of the pacer process alone can lose what is in transit to it (a few tens of KB of socket buffers). A Wazuh restart can lose the events analysisd is processing at that moment. The raw archive in S3 keeps a copy of every event.
 
 | Preset | Indexers | Managers | Dashboards | Kafka | Forwarders | Object store | Sensors | Canaries |
 |---|---|---|---|---|---|---|---|---|
@@ -530,7 +546,7 @@ Sandbox: 4 vCPU, Docker, official upstream images; no real VMs. The test scripts
 | Wazuh configuration with the official images (cloud modules, agent CA check, ISM retention, snapshots) | `wazuh-images-check.sh` | pass (earlier release) |
 | Static checks: ShellCheck on every script, pyflakes, TypeScript build of the console | - | clean |
 
-Not tested in the sandbox (needs real VMs, kernel access or hosts the sandbox blocks): full package installs of every role on real Ubuntu and Debian VMs, Kubernetes, Suricata/Zeek capture, and most phase 3 to 6 tools. Treat them as **beta** and try them in a lab first. Lab results in issues and pull requests are very welcome.
+Not tested in the sandbox (needs real VMs, kernel access or hosts the sandbox blocks): full package installs of every role on real Ubuntu and Debian VMs, Kubernetes, Suricata/Zeek capture, and most phase 3 to 6 tools. The stability tests ran on a 4 vCPU sandbox, not on dedicated managers; a reboot of real machines with systemd, the loss of an indexer node and a snapshot restore were not tested. Treat them as **beta** and try them in a lab first. Lab results in issues and pull requests are very welcome.
 
 ## Comparison with similar projects
 

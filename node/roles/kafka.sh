@@ -265,6 +265,14 @@ acl_sync() {
       --operation Read --operation Describe --group siem-managers >/dev/null &&
     echo "consumer $h" >>"$SIEM_STATE/kafka/acl-done"
   done < <(role_hosts wazuh-server; role_hosts wazuh-queue-consumer)
+  # Selftest nodes only write and read back their check message on siem-healthcheck
+  while read -r h; do
+    [[ -n "$h" ]] || continue
+    grep -qx "healthcheck $h" "$SIEM_STATE/kafka/acl-done" 2>/dev/null && continue
+    kafka_cmd kafka-acls.sh --bootstrap-server "$bs" --command-config "$c" --add --allow-principal "User:$h" \
+      --operation Write --operation Read --operation Describe --topic siem-healthcheck >/dev/null &&
+    echo "healthcheck $h" >>"$SIEM_STATE/kafka/acl-done"
+  done < <(role_hosts selftest)
   return 0
 }
 
@@ -303,12 +311,13 @@ role_health() {
   hc "produce and consume on topic siem-healthcheck over mTLS (RF=$rf)" produce_consume "$rf"
   if [[ "$(role_ordinal kafka)" == 1 ]]; then
     acl_sync
-    hc "ACLs: forwarders may write and managers read siem-logs, nothing else is open" acls_ok
+    hc "ACLs: forwarders may write and managers read siem-logs, selftest nodes only siem-healthcheck, nothing else is open" acls_ok
   fi
 }
 acls_ok() {
   local want have
-  want="$( { role_hosts log-pipeline | sed 's/^/producer /'; { role_hosts wazuh-server; role_hosts wazuh-queue-consumer; } | sed 's/^/consumer /'; } | sort | paste -sd,)"
+  want="$( { role_hosts log-pipeline | sed 's/^/producer /'; { role_hosts wazuh-server; role_hosts wazuh-queue-consumer; } | sed 's/^/consumer /'
+    role_hosts selftest | sed 's/^/healthcheck /'; } | sort | paste -sd,)"
   have="$(sort -u "$SIEM_STATE/kafka/acl-done" 2>/dev/null | paste -sd,)"
   echo "wanted: ${want:-none}; granted: ${have:-none}"
   grep -q 'allow.everyone.if.no.acl.found=false' "$K_ETC/server.properties" && [[ "$want" == "$have" || -z "$want" ]]

@@ -2,7 +2,7 @@
 # Builds the queued log pipeline of Build Open SIEM from containers and drives it, to measure it:
 #   sender (TLS client cert) -> Vector forwarder :6514 -> Kafka topic siem-logs (3 brokers, mutual TLS, RF 3,
 #   min ISR 2) -> Vector consumer on each Wazuh manager (group siem-managers) -> daily spool file ->
-#   Wazuh logcollector (rate capped with logcollector.max_lines) -> analysisd
+#   siem-spool-pacer (fixed lines/s) -> one spool file -> Wazuh logcollector -> analysisd, as on a node
 # The Vector configurations are produced by the same functions as the log-pipeline and wazuh-server roles.
 #   tests/pipeline-rig.sh up            start everything (2 forwarders, 2 managers, 3 brokers)
 #   tests/pipeline-rig.sh send N RATE   send N numbered events, RATE per second (0 = as fast as possible)
@@ -65,6 +65,7 @@ PROPS
   done
   for i in 1 2; do
     mkdir -p "$W/mgr-$i/spool" "$W/mgr-$i/data" "$W/mgr-$i/tls"; chmod 777 "$W/mgr-$i/spool" "$W/mgr-$i/data"
+    : >"$W/mgr-$i/spool/siem-queue.log"; chmod 666 "$W/mgr-$i/spool/siem-queue.log"   # exists before logcollector starts, as on a node
     docker run -d --name "rig-mgr-$i" --network "$NET" -e INDEXER_URL=https://127.0.0.1:9200 \
       -e FILEBEAT_SSL_VERIFICATION_MODE=none -v "$W/mgr-$i/spool:/var/ossec/logs/siem-queue" "$WAZUH_IMG" >/dev/null
   done
@@ -81,24 +82,24 @@ PROPS
     --config min.insync.replicas=2 --config retention.ms=604800000 --config compression.type=producer
   for i in 1 2; do
     for _i in $(seq 1 60); do grep 'wazuh-analysisd is running' >/dev/null <<<"$(docker exec "rig-mgr-$i" /var/ossec/bin/wazuh-control status 2>/dev/null || true)" && break; sleep 5; done
-    # Same spool reader and rate cap as the wazuh-server role (s_queue_consumer)
+    # Same spool reader as the wazuh-server role (s_queue_consumer); the rate is set by the pacer
     docker exec "rig-mgr-$i" bash -c "cat >>/var/ossec/etc/ossec.conf <<'X'
 <ossec_config>
   <localfile>
     <log_format>syslog</log_format>
-    <location>/var/ossec/logs/siem-queue/siem-%Y-%m-%d.log</location>
+    <location>/var/ossec/logs/siem-queue/siem-queue.log</location>
     <only-future-events>no</only-future-events>
   </localfile>
 </ossec_config>
 X
 sed -i '/^logcollector.max_lines=/d; /^logcollector.queue_size=/d' /var/ossec/etc/local_internal_options.conf
-echo logcollector.max_lines=$(( MANAGER_MAX_EPS * 2 )) >>/var/ossec/etc/local_internal_options.conf
 echo logcollector.queue_size=220000 >>/var/ossec/etc/local_internal_options.conf
 /var/ossec/bin/wazuh-control restart >/dev/null 2>&1"
     cp "$W/certs/mgr-$i.crt" "$W/mgr-$i/tls/node.crt"; cp "$W/certs/mgr-$i.key" "$W/mgr-$i/tls/node.key"; cp "$W/certs/ca.crt" "$W/mgr-$i/tls/ca.crt"
     bash -c "set -e; ext_on() { return 1; }; $(cat "$ROOT/node/lib/vector.sh"); vector_consumer_yaml 'kafka-1:9092,kafka-2:9092,kafka-3:9092' /var/ossec/logs/siem-queue" \
       >"$W/mgr-$i/vector.yaml"
     chmod -R a+rX "$W/mgr-$i"
+    pacer "$i"
     docker run -d --name "rig-cons-$i" --network "container:rig-mgr-$i" -v "$W/mgr-$i/vector.yaml:/etc/vector/vector.yaml:ro" \
       -v "$W/mgr-$i/tls:/etc/vector/tls:ro" -v "$W/mgr-$i/data:/var/lib/vector" -v "$W/mgr-$i/spool:/var/ossec/logs/siem-queue" \
       "$VECTOR_IMG" --config /etc/vector/vector.yaml >/dev/null
@@ -160,12 +161,20 @@ lag() {
     --describe --group siem-managers 2>/dev/null | awk 'NR>1 && $6 ~ /^[0-9]+$/ {lag += $6} END {print "kafka lag: " lag+0}'
 }
 
+pacer() { # pacer N: (re)start siem-spool-pacer inside manager N, as the wazuh-server role runs it
+  docker cp "$ROOT/node/lib/spool-pacer.py" "rig-mgr-$1:/usr/local/sbin/siem-spool-pacer" >/dev/null
+  docker exec "rig-mgr-$1" pkill -f siem-spool-pacer >/dev/null 2>&1 || true
+  docker exec -d -e PACER_EPS="$MANAGER_MAX_EPS" -e SPOOL_FILE=/var/ossec/logs/siem-queue/siem-queue.log -e SPOOL_ROTATE_MB="${SPOOL_ROTATE_MB:-1024}" \
+    "rig-mgr-$1" bash -c "python3 /usr/local/sbin/siem-spool-pacer >>/var/ossec/logs/siem-spool-pacer.log 2>&1"
+  sleep 2
+}
+
 down() {
   docker ps -aq --filter name=rig- | xargs -r docker rm -f >/dev/null 2>&1 || true
   docker network rm "$NET" >/dev/null 2>&1 || true
 }
 
 case "${1:-}" in
-  up) up ;; send) send "${2:?N}" "${3:-0}" ;; count) count "${2:-}" ;; lag) lag ;; down) down ;;
+  up) up ;; pacer) pacer "${2:?N}" ;; send) send "${2:?N}" "${3:-0}" ;; count) count "${2:-}" ;; lag) lag ;; down) down ;;
   *) sed -n '2,12p' "$0"; exit 2 ;;
 esac

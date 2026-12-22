@@ -46,5 +46,18 @@ for _ in $(seq 1 120); do
 done
 "$PY" "$ROOT/server/siemctl" --data "$DATA" status
 echo "Secret check (must print nothing):"
-sqlite3 "$DATA/state.db" "select message from events" | grep -F -f <(cat "$WORK/token") || true
+"$PY" -c 'import sqlite3,sys; t=open(sys.argv[2]).read().strip(); print("\n".join(m for (m,) in sqlite3.connect(sys.argv[1]).execute("select message from events") if t in m))' "$DATA/state.db" "$WORK/token"
+if [[ "${RERUN:-0}" == 1 ]]; then
+  # Idempotency: run the same installers again on nodes that are already installed and finalized. They must
+  # register again with the install password, skip the finished steps, keep their services, and the cluster
+  # must stay COMPLETE.
+  echo "Re-running the installers on the installed nodes"
+  docker exec node-kafka bash -c 'SIEM_INSTALL_TOKEN_FILE=/root/siem-token bash /export/e2e-install-kafka-prowler.sh --role kafka --yes > /root/rerun.log 2>&1; echo "node-kafka re-run exit $?"'
+  docker exec node-selftest bash -c 'SIEM_INSTALL_TOKEN_FILE=/root/siem-token bash /export/e2e-install-selftest.sh --yes > /root/rerun.log 2>&1; echo "node-selftest re-run exit $?"'
+  for n in node-kafka node-selftest; do
+    echo "$n: $(docker exec "$n" grep -c -i 'already done\|skipp' /root/rerun.log) steps skipped, $(docker exec "$n" grep -i 'error\|fail' /root/rerun.log | grep -vc fail2ban) error lines"
+  done
+  docker exec node-kafka bash -c 'pgrep -f kafka.Kafka >/dev/null && echo "node-kafka: Kafka still running" || echo "node-kafka: Kafka NOT running"'
+  "$PY" "$ROOT/server/siemctl" --data "$DATA" status >/dev/null 2>&1 && echo "cluster still COMPLETE after the re-run" || echo "cluster NOT complete after the re-run"
+fi
 echo "Work dir: $WORK"
