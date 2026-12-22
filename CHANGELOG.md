@@ -29,6 +29,8 @@ All notable changes to this project are documented here. The format follows
 - `siemctl design accept-spof all`; the HA stage error names the id to accept.
 - Tests: soak and restart-all modes in `pipeline-load-test.sh`, `upgrade-test.py`, re-run (idempotency)
   step in `e2e-containers.sh`.
+- README translations: Simplified Chinese, Japanese and Korean, with a language switcher at the top of
+  every README.
 
 ### Changed
 - Container health check ignores proxy settings.

@@ -1,6 +1,6 @@
 # Build Open SIEM
 
-Tiếng Việt: [README_vi.md](README_vi.md)
+**English** | [Tiếng Việt](README_vi.md) | [简体中文](README_zh-CN.md) | [日本語](README_ja.md) | [한국어](README_ko.md)
 
 **Deploy a complete open-source SIEM, XDR and SOC stack (Wazuh, Kafka, Vector, SeaweedFS, Suricata, Zeek, MISP, Shuffle, DFIR-IRIS, Velociraptor, Keycloak, OpenBao, Falco, Kyverno and 30+ more) on plain VMs, from one temporary bootstrap server: a staged setup wizard, Minimal / Full / Custom packages, every log through a Kafka queue, remote install over SSH, CIS hardening, an optional host firewall, end-to-end verification, a live topology map, a final report, and a safe decommission of the bootstrap server.**
 
