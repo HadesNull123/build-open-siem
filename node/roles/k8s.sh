@@ -49,7 +49,9 @@ mgr() { peers wazuh-server | awk '$1==1{print $3}'; }
 falco_target() {
   local n t
   n="$(planned_count log-pipeline)"
-  if [[ "$n" != 0 ]]; then
+  if [[ "$n" != 0 && -n "$(plan_opt intake_vip)" ]]; then
+    echo "$(plan_opt intake_vip) 5514"    # the floating intake address moves to a healthy forwarder
+  elif [[ "$n" != 0 ]]; then
     t="$(kv_wait "forwarder/vector-$(( $(cksum <<<"$(cat "$SIEM_STATE/k8s/cluster")" | cut -d' ' -f1) % n + 1 ))/ready" 21600)"
     echo "${t%:*} 5514"
   else

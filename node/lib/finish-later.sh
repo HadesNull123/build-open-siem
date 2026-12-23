@@ -12,6 +12,8 @@ SIEM_HOME="${SIEM_PREFIX}/opt/siem-installer"
 export BOOT_URL NODE_ID NODE_TOKEN SIEM_CA="$SIEM_ETC/bootstrap-ca.crt"
 # shellcheck source=common.sh
 source "$SIEM_HOME/bundle/lib/common.sh"
+# shellcheck source=ha.sh
+source "$SIEM_HOME/bundle/lib/ha.sh"
 # shellcheck source=runner.sh
 source "$SIEM_HOME/bundle/lib/runner.sh"
 # shellcheck source=../versions.env

@@ -108,6 +108,9 @@ if cls["intake"]:
     out.append(f"    tcp dport {{ {ports(cls['intake'])} }} ip saddr @intake4 accept")
 if udp_intake:
     out.append(f"    udp dport {{ {ports(udp_intake)} }} ip saddr @intake4 accept")
+# VRRP adverts (IP protocol 112) between the machines that share a floating address (intake_vip, dashboard_vip)
+if any(r in roles and opts.get(o) for r, o in (("log-pipeline", "intake_vip"), ("wazuh-dashboard", "dashboard_vip"))):
+    out.append("    ip protocol 112 ip saddr @cluster4 accept")
 if cls["admin"]:
     out.append(f"    tcp dport {{ {ports(cls['admin'])} }} ip saddr @admin4 accept")
 out += ["    limit rate 10/minute log prefix \"siem-fw drop: \" level info", "  }",

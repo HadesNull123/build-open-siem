@@ -253,7 +253,7 @@ PRESETS: dict[str, dict[str, int]] = {
     "large": {
         "wazuh-indexer": 9, "wazuh-server": 6, "wazuh-dashboard": 2,
         "kafka": 5, "log-pipeline": 4, "object-store": 3,
-        "keycloak": 2, "openbao": 3, "misp": 1, "shuffle": 1, "dfir-iris": 1,
+        "keycloak": 1, "openbao": 3, "misp": 1, "shuffle": 1, "dfir-iris": 1,
         "velociraptor": 1, "greenbone": 2, "warpgate": 2, "sensor": 4,
         "opencanary": 8, "monitoring": 1, "k8s": 3, "prowler": 1,
     },
@@ -272,6 +272,12 @@ DEFAULT_OPTIONS = {
     # Admin network: web UIs and admin APIs; with it set, SSH is also limited to it, the cluster and the
     # sessions open during the install. Empty = trusted_cidr for the web UIs and SSH from anywhere.
     "admin_cidr": "",
+    # Floating addresses (keepalived, unicast VRRP) for roles that have several machines but one address that
+    # outside devices or people use. A free IPv4 address in the machines' own network; empty = none.
+    #   intake_vip: log sources (syslog, HTTPS 8088, mTLS 6514) send here; it moves to a healthy forwarder
+    #   dashboard_vip: analysts open https://<this address>/; it moves to a healthy dashboard
+    "intake_vip": "",
+    "dashboard_vip": "",
     # Versions found on the running cluster (filled by 'siemctl restore', or set by hand): new machines added
     # later match them, so a Wazuh agent is never newer than the managers. Example: {"wazuh": "4.14.12"}
     "live_versions": {},
@@ -469,6 +475,12 @@ TIER_SCALE: dict[str, dict[str, float]] = {
     "large": {"wazuh-indexer": 4, "wazuh-server": 2, "kafka": 4, "log-pipeline": 2, "object-store": 4},
 }
 # Roles that get a machine of their own (heavy, or tied to a network interface or a service port)
+# Roles whose extra machines run as independent copies (their own database): the installer does not cluster them
+NOT_CLUSTERED = {"keycloak": "its own PostgreSQL", "monitoring": "its own Prometheus data", "misp": "its own database",
+                 "shuffle": "its own workflows", "dfir-iris": "its own cases", "velociraptor": "its own clients",
+                 "warpgate": "its own targets and users"}
+# Roles with a floating address option: role -> option
+VIP_OPTIONS = {"log-pipeline": "intake_vip", "wazuh-dashboard": "dashboard_vip"}
 DEDICATED_ROLES = {"wazuh-indexer", "wazuh-server", "sensor", "mail-security", "dns-rpz", "opencanary", "k8s"}
 # Roles that may share a machine with each other: the queue roles together, light tools together
 COLOCATE_GROUPS = [{"kafka", "log-pipeline", "object-store"}]

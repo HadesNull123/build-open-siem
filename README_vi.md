@@ -2,7 +2,7 @@
 
 [English](README.md) | **Tiếng Việt** | [简体中文](README_zh-CN.md) | [日本語](README_ja.md) | [한국어](README_ko.md)
 
-Hướng dẫn sử dụng từng bước (bản 0.3.0): [docs/user-guide_vi.md](docs/user-guide_vi.md)
+Hướng dẫn sử dụng từng bước (bản 0.4.0): [docs/user-guide_vi.md](docs/user-guide_vi.md)
 
 **Triển khai trọn bộ SIEM, XDR và SOC mã nguồn mở (Wazuh, Kafka, Vector, SeaweedFS, Suricata, Zeek, MISP, Shuffle, DFIR-IRIS, Velociraptor, Keycloak, OpenBao, Falco, Kyverno và hơn 30 công cụ khác) trên VM thông thường, từ một máy chủ bootstrap tạm thời: trình hướng dẫn cài đặt theo từng giai đoạn, gói Minimal / Full / Custom, mọi log đi qua hàng đợi Kafka, cài từ xa qua SSH, hardening theo CIS, tường lửa máy chủ tùy chọn, kiểm chứng đầu cuối, bản đồ topology trực tiếp, báo cáo cuối cùng và gỡ bỏ máy chủ bootstrap một cách an toàn.**
 

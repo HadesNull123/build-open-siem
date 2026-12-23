@@ -16,9 +16,9 @@
 # shellcheck disable=SC2034
 # shellcheck source=../lib/vector.sh
 source "$SIEM_HOME/bundle/lib/vector.sh"
-STEPS=(install wait_manager tls haproxy config service)
+STEPS=(install wait_manager tls haproxy config service vip)
 # Re-run by install.sh --refresh when machines or modules are added to the cluster later
-REFRESH_STEPS=(haproxy)
+REFRESH_STEPS=(haproxy config service vip)
 VCFG=/etc/vector/vector.yaml
 
 has_source() { json_get "$SIEM_ETC/node.json" "'$1' in d.get('sources', [])" | grep -q True; }
@@ -283,13 +283,17 @@ s_config() {
       "${SIEM_ARCHIVE_S3_KEY:-}" "${SIEM_ARCHIVE_S3_SECRET:-}" >/tmp/s3.env
     secret_put log-pipeline/archive_s3.env /tmp/s3.env; rm -f /tmp/s3.env
   fi
-  # Default archive target: the cluster's own SeaweedFS (bucket siem-archive, Object Lock), unless S3 was given
-  if ! secret_get log-pipeline/archive_s3.env >/dev/null 2>&1 && [[ "$(planned_count object-store)" != 0 ]]; then
+  # Default archive target: the cluster's own SeaweedFS (bucket siem-archive, Object Lock), unless S3 was given.
+  # It is reached through the local S3 balancer (127.0.0.1:18333 to every SeaweedFS machine), so the archive
+  # keeps working when one SeaweedFS machine fails. Archives set up by 0.3.0 and older pointed at one machine.
+  if [[ "$(planned_count object-store)" != 0 ]] && archive_is_internal; then
     note "Waiting for the object storage (object-store nodes) to create its buckets"
-    local ep; ep="$(kv_wait object-store/endpoint 21600)" || die "The object storage never became ready"
-    printf 'SIEM_ARCHIVE_S3_ENDPOINT=%q\nSIEM_ARCHIVE_S3_BUCKET=siem-archive\nSIEM_ARCHIVE_S3_REGION=us-east-1\nAWS_ACCESS_KEY_ID=%q\nAWS_SECRET_ACCESS_KEY=%q\n' \
+    kv_wait object-store/endpoint 21600 >/dev/null || die "The object storage never became ready"
+    local ep; ep="$(s3_lb_setup)"
+    printf 'SIEM_ARCHIVE_INTERNAL=1\nSIEM_ARCHIVE_S3_ENDPOINT=%q\nSIEM_ARCHIVE_S3_BUCKET=siem-archive\nSIEM_ARCHIVE_S3_REGION=us-east-1\nAWS_ACCESS_KEY_ID=%q\nAWS_SECRET_ACCESS_KEY=%q\n' \
       "$ep" "$(need_secret object-store/s3_access_key)" "$(need_secret object-store/s3_secret_key)" >/tmp/s3.env
     secret_put log-pipeline/archive_s3.env /tmp/s3.env; rm -f /tmp/s3.env
+    sed -i '/^SIEM_ARCHIVE_\|^AWS_ACCESS_KEY_ID=\|^AWS_SECRET_ACCESS_KEY=/d' /etc/default/vector 2>/dev/null || true
   fi
   if secret_get log-pipeline/archive_s3.env >/etc/default/vector.s3 2>/dev/null; then
     chmod 600 /etc/default/vector.s3; s3=1
@@ -306,12 +310,38 @@ s_config() {
   vector_yaml "$path" "$kafka_bs" "$s3" "$gb" "${srcs[@]}" >"$VCFG"
   chown root:vector "$VCFG"; chmod 640 "$VCFG"
   vector_validate "$VCFG"
-  publish_fact vector_inputs "$(my_ip): syslog mTLS 6514$([[ " ${srcs[*]} " == *" syslog-plain "* ]] && echo ', syslog 5514 udp/tcp')$(has_source http && echo ', HTTPS 8088 (user siem, password in secrets/log-pipeline/http_password)'); path: $path"
+  local at; at="$(vip_of log-pipeline)"; at="${at:+$at (floating, held by a healthy forwarder) / }$(my_ip)"
+  publish_fact vector_inputs "$at: syslog mTLS 6514$([[ " ${srcs[*]} " == *" syslog-plain "* ]] && echo ', syslog 5514 udp/tcp')$(has_source http && echo ', HTTPS 8088 (user siem, password in secrets/log-pipeline/http_password)'); path: $path"
+}
+
+# archive_is_internal: no archive set yet, or the archive is the cluster's own SeaweedFS (marked, or an endpoint
+# on one of the object-store machines as written by 0.3.0 and older)
+archive_is_internal() {
+  local cur ip
+  cur="$(secret_get log-pipeline/archive_s3.env 2>/dev/null)" || return 0
+  [[ -n "$cur" ]] || return 0
+  grep -q '^SIEM_ARCHIVE_INTERNAL=1' <<<"$cur" && return 0
+  for ip in $(peers object-store | awk '{print $3}'); do
+    grep -q "^SIEM_ARCHIVE_S3_ENDPOINT=https://$ip:8333\$" <<<"$cur" && return 0
+  done
+  return 1
 }
 
 s_service() {
   svc_start vector; wait_port 6514 60
   kv_put "forwarder/$(role_name log-pipeline)/ready" "$(my_ip):6514"
+}
+
+# Floating intake address (option intake_vip): log sources send to one address that moves to a healthy forwarder.
+# This forwarder may hold it while Vector accepts connections on 6514.
+s_vip() {
+  vip_setup log-pipeline "ss -Hltn 'sport = :6514' | grep -q . && curl -fs --max-time 3 -o /dev/null http://127.0.0.1:8686/health"
+  local v; v="$(vip_of log-pipeline)"
+  if [[ -n "$v" ]]; then
+    openssl x509 -in "$SIEM_TLS/node.crt" -noout -ext subjectAltName 2>/dev/null | grep -q "IP Address:$v\b" \
+      || report warn "This forwarder's certificate does not name the floating address $v yet: run install.sh --renew-cert here, or TLS senders that check the name will refuse it"
+    publish_fact intake_vip "$v: syslog 6514 (mTLS)$(has_source syslog-plain && echo ', 5514 udp/tcp')$(has_source http && echo ', HTTPS 8088'); moves to a healthy forwarder within seconds"
+  fi
 }
 
 emit_e2e() {
@@ -338,6 +368,13 @@ role_health() {
   if [[ "$(log_path)" == direct ]]; then
     hc_svc haproxy
     hc "at least one Wazuh manager reachable on 514/tcp" any_manager_up
+  fi
+  if [[ -n "$(vip_of log-pipeline)" ]]; then
+    hc_svc keepalived
+    hc "floating address check passes on this forwarder" /usr/local/sbin/siem-vip-check-intake
+  fi
+  if [[ "$(planned_count object-store)" != 0 ]] && [[ -f /etc/haproxy/siem-s3.cfg ]]; then
+    hc_svc siem-s3-lb
   fi
   if [[ "$(log_path)" == kafka ]]; then
     local b; b="$(peers kafka | awk 'NR==1{print $3}')"

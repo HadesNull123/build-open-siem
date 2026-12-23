@@ -5,7 +5,7 @@
 **Deploy a complete open-source SIEM, XDR and SOC stack (Wazuh, Kafka, Vector, SeaweedFS, Suricata, Zeek, MISP, Shuffle, DFIR-IRIS, Velociraptor, Keycloak, OpenBao, Falco, Kyverno and 30+ more) on plain VMs, from one temporary bootstrap server: a staged setup wizard, Minimal / Full / Custom packages, every log through a Kafka queue, remote install over SSH, CIS hardening, an optional host firewall, end-to-end verification, a live topology map, a final report, and a safe decommission of the bootstrap server.**
 
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
-![Version](https://img.shields.io/badge/version-0.3.0-informational)
+![Version](https://img.shields.io/badge/version-0.4.0-informational)
 ![Target OS](https://img.shields.io/badge/target-Ubuntu%2022.04%20%7C%2024.04%20%7C%20Debian%2012-E95420?logo=ubuntu&logoColor=white)
 ![Bootstrap](https://img.shields.io/badge/bootstrap-FastAPI%20%2B%20SQLite-009688?logo=fastapi&logoColor=white)
 ![Console](https://img.shields.io/badge/console-Next.js%20%2B%20Tailwind%20%2B%20shadcn%2Fui-000000?logo=nextdotjs&logoColor=white)
@@ -30,6 +30,7 @@
   - [Ports and the firewalls](#ports-and-the-firewalls)
 - [The log pipeline: everything through a queue](#the-log-pipeline-everything-through-a-queue)
 - [Capacity and sizing](#capacity-and-sizing)
+- [High availability: what fails over](#high-availability-what-fails-over)
 - [Components and roles](#components-and-roles)
 - [Open-source software used](#open-source-software-used)
 - [Security model](#security-model)
@@ -112,9 +113,10 @@ sequenceDiagram
 - **Safe decommission**: checks, encrypted handover package, copy of the secrets and CA key to OpenBao, then a wipe that overwrites every file.
 - **Add modules months later**: `siemctl restore` (or `install-bootstrap.sh --restore`) starts a new bootstrap server from the handover package with the same CA and secrets; new machines follow the Wazuh version that runs now, and `install.sh --refresh` updates the machines that must know about them.
 - **Every port has an owner**: each port belongs to the cluster, log-intake or admin network (`cluster_cidr`, `trusted_cidr`, `admin_cidr`), and UFW, Docker's chain and the optional nftables firewall all follow the same classes.
+- **One machine per component, or clusters that fail over**: one of each core component is accepted with its single points of failure listed; with several, the indexers, managers, Kafka, SeaweedFS and OpenBao form real clusters, and optional floating addresses (`intake_vip`, `dashboard_vip`, keepalived) keep one address for syslog devices and analysts on a healthy machine.
 - **New console**: Next.js server rendering, Tailwind CSS, shadcn/ui, responsive, dark and light themes, CSRF protection, strict security headers.
 - **Script export** per tool, per group or all-in-one, with each tool's name, purpose and category written in the script.
-- **Runs anywhere**: plain VMs on any hypervisor or cloud; SeaweedFS is the default object store; no virtual IP and no Kubernetes needed for the SOC tools.
+- **Runs anywhere**: plain VMs on any hypervisor or cloud; SeaweedFS is the default object store; no virtual IP needed (optional on one layer-2 network) and no Kubernetes for the SOC tools.
 
 ## Where it runs
 
@@ -394,6 +396,40 @@ Note: lines that a manager's consumer has already taken from Kafka wait in its V
 
 `small` keeps one Wazuh manager to save a VM; the HA stage lists it as a single point of failure so you either add a second manager or accept it. All counts are editable in the wizard.
 
+## High availability: what fails over
+
+Every core component can run on **one machine** (a lab or a small site: 1 indexer, 1 manager, 1 dashboard, 1 broker,
+1 forwarder, 1 SeaweedFS). The wizard's HA stage then lists each single point of failure and locks only once you
+accept them (`siemctl design accept-spof all`). Sizes that cannot survive the loss of one machine are refused:
+2 indexers, 2 brokers, 2 SeaweedFS machines, 2 OpenBao nodes.
+
+With several machines per component they form **one cluster that fails over by itself**; none of them sits idle:
+
+| Component | With several machines | What happens when one fails |
+|---|---|---|
+| Wazuh indexer (3+) | One OpenSearch cluster (generated `config.yml`), 1 replica of every index, primaries spread over the nodes | Searches and indexing go on; replicas are rebuilt on the others. 3 nodes are needed for the cluster-manager vote |
+| Wazuh manager (2+) | One Wazuh cluster: manager 1 is master, the others workers. With 3+, forwarder traffic goes to the workers | Agents know every manager (each starts at a different one) and switch within seconds. Queue consumers in group `siem-managers` take over the failed manager's partitions. **The master has no automatic replacement in Wazuh**: while it is down, analysis goes on but new agents cannot enroll and the API, agent groups and cluster sync wait for it |
+| Wazuh dashboard (2+) | Every dashboard reads the whole indexer cluster; saved objects live in the indexer, so they show the same thing | With `dashboard_vip`, the URL moves to a healthy dashboard (sign in again). Without it each dashboard has its own address |
+| Kafka (3+) | KRaft quorum (3 controllers), topic `siem-logs` with RF 3 and `min.insync.replicas=2` | Leaders move to the other brokers; producers and consumers carry on; nothing acknowledged is lost |
+| Forwarders (2+) | Each receives logs and writes them to Kafka; Linux machines (log-shipper) know every forwarder and fail over | With `intake_vip`, syslog devices and HTTP senders use one address that moves to a healthy forwarder in 3 to 5 seconds. Without it a device keeps sending to the address you gave it |
+| SeaweedFS (3) | Master quorum, 2 copies of every file, every machine serves S3 | The archive and the snapshots reach S3 through a local balancer (127.0.0.1:18333 on each forwarder and indexer) that skips the failed machine |
+| OpenBao (3) | Raft storage, nodes join each other | A new leader is elected; a restarted node waits to be unsealed |
+| Keycloak, MISP, Shuffle, IRIS, Velociraptor, Warpgate, Prometheus | Not clustered by the installer | Several machines are independent copies with their own data (the HA stage says so) |
+
+**Floating addresses.** `siemctl design option intake_vip=10.20.0.50` (and `dashboard_vip=`) or the options API set a
+free IPv4 address in the machines' own network. keepalived (unicast VRRP, so it also works where multicast is
+dropped) keeps it on the healthy machine with the lowest ordinal: the forwarder check is "6514 listens and Vector's
+health API answers", the dashboard check is "the login page answers". VRRP is opened only between the cluster
+machines (UFW, nftables). The forwarders' certificates name the floating address (the server adds it from the plan;
+`install.sh --renew-cert` on forwarders installed before you set it). The machines must share one layer-2 network;
+in clouds that do not let an address move between VMs, use the provider's load balancer instead. On an installed
+cluster: set the option, then `install.sh --refresh` on the forwarders or dashboards.
+
+Tested with containers (`tests/vip-failover-test.sh`): the address moves 3 to 5 seconds after the forwarder's
+service stops or its machine freezes, and comes back 30 seconds after it recovers; with one SeaweedFS server killed,
+10 of 10 S3 requests right after still succeed through the local balancer. The Kafka, manager and forwarder
+failures under load are in [Capacity and sizing](#capacity-and-sizing).
+
 ## Components and roles
 
 Roles are grouped by category, as in the console and the exported scripts. Several roles can share a machine as long as their ports do not collide (the server refuses conflicting combinations).
@@ -552,6 +588,8 @@ Sandbox: 4 vCPU, Docker, official upstream images; no real VMs. The test scripts
 | Queue pipeline load ramp and failures (manager, broker, forwarder) | `pipeline-rig.sh`, `pipeline-load-test.sh` | See [Capacity and sizing](#capacity-and-sizing): 0 events lost |
 | Adding modules after decommission: handover package, `siemctl restore`, same CA and secrets, live Wazuh version, core roles refused, new module registers, `expansion` list, refresh; port classes and the UFW / DOCKER-USER / nftables rules built from them; network options | `expansion-test.py` | 50/50 pass |
 | Real installs in containers: exported and `curl` scripts, re-run (31 and 9 steps skipped), `--refresh` and `--renew-cert` on installed machines, cluster still COMPLETE, no secret in the database or log | `e2e-containers.sh` (`RERUN=1`) | pass |
+| High availability: one machine per component accepted with its single points of failure, sizes that cannot survive one failure refused, floating-address warnings, VIP in the forwarder certificate only from the plan, keepalived / UFW / nftables / HAProxy configurations (checked by keepalived and HAProxy) | `ha-test.py` | 36/36 pass |
+| Floating intake address and S3 balancer failover with real keepalived and HAProxy in containers | `vip-failover-test.sh` | 12/12 pass |
 | Clients without a certificate or with another CA, on 6514 and Kafka | `cert-reject-test.sh` | 7/7 pass |
 | Brownfield checks against real Kafka, Wazuh manager, Prometheus and SeaweedFS S3 (positive and negative cases) | `brownfield-test.py` | 12/12 pass |
 | Decommission: complete cluster, handover, wipe, then a new agent enrolls without the bootstrap server | `decommission-test.py` | 9/9 pass |
@@ -590,6 +628,9 @@ A sample deployment report is in [docs/sample-report/](docs/sample-report/deploy
 - RHEL/Rocky support; air-gapped mirrors.
 - Real-VM CI (Vagrant or cloud) for every role.
 - Dedicated cluster-manager indexer nodes and hot/warm tiers for `large`.
+- A multi-node Wazuh indexer and manager cluster built by the installer has not run in the sandbox (its join is done
+  by Wazuh's own installer from the generated `config.yml`); the Wazuh master has no automatic replacement upstream.
+- Clustering Keycloak (shared database) and the dashboard certificate naming `dashboard_vip`.
 - Automatic Shuffle workflow creation; OIDC for the Wazuh dashboard, Warpgate and MISP.
 - GoPhish is included for completeness but its upstream has not released since 2022.
 

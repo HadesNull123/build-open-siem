@@ -4,6 +4,8 @@
 # shellcheck source=../lib/wazuh.sh
 source "$SIEM_HOME/bundle/lib/wazuh.sh"
 STEPS=(prepare install start_cluster policies snapshots anomaly_detection)
+# Re-run by install.sh --refresh (one indexer at a time: the step restarts the indexer when its S3 endpoint changes)
+REFRESH_STEPS=(snapshots)
 
 s_prepare() { wazuh_prepare; }
 
@@ -108,7 +110,9 @@ s_snapshots() {
     kind=s3
   elif [[ "$(planned_count object-store)" != 0 ]]; then
     note "Waiting for the object storage (object-store nodes) to create its buckets"
-    local ep; ep="$(kv_wait object-store/endpoint 21600)" || die "The object storage never became ready"
+    kv_wait object-store/endpoint 21600 >/dev/null || die "The object storage never became ready"
+    # through the local S3 balancer, so snapshots keep working when one SeaweedFS machine fails
+    local ep; ep="$(s3_lb_setup)"
     (umask 077; printf 'BUCKET=siem-snapshots\nENDPOINT=%q\nKEY=%q\nSECRET=%q\n' "$ep" \
       "$(need_secret object-store/s3_access_key)" "$(need_secret object-store/s3_secret_key)" >"$envf")
     kind=s3
@@ -142,7 +146,9 @@ s_snapshots() {
     fi
     printf '%s' "$KEY" | "$bin/opensearch-keystore" add --stdin --force s3.client.default.access_key
     printf '%s' "$SECRET" | "$bin/opensearch-keystore" add --stdin --force s3.client.default.secret_key
-    if [[ -n "$ENDPOINT" ]] && ! grep -q '^s3.client.default.endpoint' /etc/wazuh-indexer/opensearch.yml; then
+    if [[ -n "$ENDPOINT" ]] && ! grep -qx "s3.client.default.endpoint: ${ENDPOINT#*://}" /etc/wazuh-indexer/opensearch.yml; then
+      # first time, or the endpoint moved (0.3.0 and older pointed at one SeaweedFS machine)
+      sed -i '/^s3\.client\.default\.\(endpoint\|protocol\|path_style_access\):/d' /etc/wazuh-indexer/opensearch.yml
       printf 's3.client.default.endpoint: %s\ns3.client.default.protocol: %s\ns3.client.default.path_style_access: true\n' \
         "${ENDPOINT#*://}" "$([[ "$ENDPOINT" == http://* ]] && echo http || echo https)" >>/etc/wazuh-indexer/opensearch.yml
       changed=1

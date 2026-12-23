@@ -3,6 +3,30 @@
 All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses [Semantic Versioning](https://semver.org/).
 
+## [0.4.0] - 2026-12-23
+
+### Added
+- Floating addresses (options `intake_vip`, `dashboard_vip`): keepalived with unicast VRRP keeps one address for
+  syslog devices, HTTP senders and analysts on a healthy forwarder or dashboard (checks: 6514 listening and Vector's
+  health API; the dashboard login page). VRRP is allowed only from the cluster network (UFW `before.rules`, nftables).
+  The server adds the floating address to the forwarders' certificates from the plan. Falco sends to `intake_vip`.
+  Set with `siemctl design option` or `/ui/api/design/options`; `install.sh --refresh` applies it.
+- Local S3 balancer (`siem-s3-lb`, HAProxy on 127.0.0.1:18333) on the forwarders and the indexers: the raw archive
+  and the indexer snapshots reach every SeaweedFS machine and skip a failed one. Archives and snapshot endpoints set
+  by 0.3.x are moved to it on `install.sh --refresh`.
+- HA stage checks: warnings for 2+ forwarders or dashboards without a floating address and for roles the installer
+  runs as independent copies (Keycloak, MISP, Shuffle, IRIS, Velociraptor, Warpgate, Prometheus); 2 OpenBao nodes
+  refused.
+- README section "High availability: what fails over"; user guides (English, Vietnamese) on one machine per
+  component and floating addresses.
+- tests/ha-test.py (36 checks) and tests/vip-failover-test.sh (12 checks: real keepalived and HAProxy in containers).
+
+### Changed
+- One SeaweedFS machine is accepted (one copy of every file, listed as a single point of failure); 2 stay refused.
+- The `large` preset plans one Keycloak (two were independent copies with separate databases).
+- `log-pipeline` refresh re-runs its configuration, service and floating-address steps; `wazuh-indexer` refresh
+  re-runs its snapshot step; `wazuh-dashboard` refresh re-runs its floating-address step.
+
 ## [0.3.0] - 2026-12-23
 
 ### Added

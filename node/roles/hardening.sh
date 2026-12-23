@@ -333,7 +333,7 @@ s_accounts() {
 
 # ufw_plan: the UFW and DOCKER-USER rules for this machine, one per line, from the port classes the bootstrap
 # server gave (cluster / intake / admin; loopback-only ports are never opened):
-#   ssh PORT SOURCE | allow PORT/PROTO SOURCE COMMENT | docker PORT SOURCE
+#   ssh PORT SOURCE | allow PORT/PROTO SOURCE COMMENT | docker PORT SOURCE | vrrp SOURCE
 ufw_plan() {
   python3 - "$SIEM_ETC/node.json" "$BOOT_URL" "$(ssh_port)" \
     "$(ss -Htn state established 2>/dev/null | awk '{print $4" "$5}')" <<'PY'
@@ -372,6 +372,9 @@ if admin:
         print(f"ssh {sp} {s}")
 else:
     print(f"ssh {sp} any")
+roles = node.get("roles", {})
+if any(r in roles and net(opts.get(o) or "") for r, o in (("log-pipeline", "intake_vip"), ("wazuh-dashboard", "dashboard_vip"))):
+    print(f"vrrp {cluster}")   # keepalived adverts between the machines sharing a floating address
 for cls in ("cluster", "intake", "admin"):
     for port in pc.get(cls, []):
         print(f"allow {port}/tcp {srcs[cls]} siem-{cls}")
@@ -397,6 +400,7 @@ s_firewall() {
       allow) ufw allow from "$b" to any port "${a%/*}" proto "${a#*/}" comment "$c" ;;
     esac
   done <<<"$plan"
+  vrrp_ufw_apply "$(awk '$1=="vrrp"{print $2; exit}' <<<"$plan")"
   if docker_mode; then
     sed -i 's/^DEFAULT_FORWARD_POLICY=.*/DEFAULT_FORWARD_POLICY="DROP"/' /etc/default/ufw
     # Ports published by Docker bypass UFW: in DOCKER-USER, a new connection from outside reaches a published

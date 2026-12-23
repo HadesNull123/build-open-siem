@@ -359,6 +359,8 @@ fi
 extract_bundle
 # shellcheck source=lib/common.sh
 source "$SIEM_HOME/bundle/lib/common.sh"
+# shellcheck source=lib/ha.sh
+source "$SIEM_HOME/bundle/lib/ha.sh"
 # shellcheck source=lib/runner.sh
 source "$SIEM_HOME/bundle/lib/runner.sh"
 # shellcheck source=versions.env

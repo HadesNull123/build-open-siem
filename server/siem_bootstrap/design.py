@@ -9,6 +9,7 @@ import time
 from typing import Optional
 
 from .config import (COLOCATE_GROUPS, DEDICATED_ROLES, EXISTING, GROUPS, HIDDEN_ROLES, HOST_ROLES, INTEGRATES,
+                     NOT_CLUSTERED,
                      MINIMAL_ROLES, MINIMAL_WHY, NEEDS_YOU, PACKAGES, PRESETS, REQUIRES, RESOURCES, ROLE_BY_ID,
                      ROLES, SHARED_MACHINE, STAGES, TIER_SCALE)
 
@@ -145,8 +146,26 @@ def spofs(d: dict) -> list[dict]:
         out.append({"id": "object-store", "label": "Archive and snapshots", "count": 0, "need": 3,
                     "why": "No object storage: no raw log archive and no indexer snapshots, unless you set a "
                            "snapshot directory (NFS) or an existing S3 later."})
+    if not external(d, "object-store") and count(d, "object-store") == 1:
+        add("object-store", "Archive and snapshots", 1, 3,
+            "One SeaweedFS machine keeps one copy of every file: losing its disk loses the archive and snapshots.")
     if count(d, "openbao") == 1:
         add("openbao", "OpenBao", 1, 3, "One OpenBao node: secrets are unavailable while it is down.")
+    return out
+
+
+def vip_warnings(d: dict) -> list[str]:
+    """Roles with several machines but one address used from outside: without a floating address, devices and
+    people keep using the first machine and the others only take over if someone changes the address."""
+    out = []
+    vips = d.get("vips") or {}
+    if count(d, "log-pipeline") >= 2 and not vips.get("intake_vip"):
+        out.append(f"{count(d, 'log-pipeline')} forwarders, but syslog devices and HTTP senders point at one address: set "
+                   "the floating address intake_vip (siemctl design option intake_vip=10.x.x.x) so they fail over "
+                   "(the log-shipper role on Linux already knows every forwarder)")
+    if not external(d, "wazuh") and count(d, "wazuh-dashboard") >= 2 and not vips.get("dashboard_vip"):
+        out.append(f"{count(d, 'wazuh-dashboard')} dashboards without a shared address: set dashboard_vip so analysts "
+                   "reach a healthy one at the same URL")
     return out
 
 
@@ -208,14 +227,25 @@ def validate(d: dict, stage: str) -> tuple[list[str], list[str]]:
             errs.append("At least 1 forwarder is needed to receive syslog and HTTP logs")
         if external(d, "object-store"):
             errs += _existing_problems(d, "object-store")
-        elif c("object-store") in (1, 2):
-            errs.append("SeaweedFS needs 3 machines (master quorum, 2 copies of every file); use 0 or 3")
+        elif c("object-store") == 2:
+            errs.append("2 SeaweedFS machines cannot keep a master quorum when one fails: use 1 (one copy of every "
+                        "file), or 3 or more")
+        elif c("object-store") == 1:
+            warns.append("1 SeaweedFS machine: one copy of every archived file and no failover (fine for a lab or a "
+                         "small site; use 3 for a second copy)")
         elif c("object-store") == 0:
             warns.append("No object storage: no raw log archive and no snapshots (an NFS snapshot directory "
                          "can be set in the options, it is not protected against deletion)")
         if d["tier"] in ("lab", "small") and not external(d, "kafka"):
             warns.append("Kafka, the forwarders and SeaweedFS can share the same 3 machines at this size")
     elif stage == "ha":
+        warns += vip_warnings(d)
+        if count(d, "openbao") == 2:
+            errs.append("2 OpenBao nodes cannot keep a Raft quorum when one fails: use 1 or 3")
+        for role, why in NOT_CLUSTERED.items():
+            if count(d, role) > 1:
+                warns.append(f"{count(d, role)} {ROLE_BY_ID[role]['label']} machines run as independent copies, each "
+                             f"with {why}: the installer does not cluster them")
         for s in spofs(d):
             if s["id"] not in d.get("accepted_spof", []):
                 errs.append(f"{s['label']}: {s['count']} of {s['need']}. {s['why']} Go back to add machines or accept it "

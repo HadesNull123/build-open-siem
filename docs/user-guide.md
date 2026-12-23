@@ -75,8 +75,8 @@ Sign in to the console and open **Setup wizard**. Work through the four stages i
 next one opens.
 
 1. **Wazuh core**: indexers (1, or 3 or more), managers, dashboards. Answer "I already have Wazuh" if you do.
-2. **Log queue and archive**: Kafka brokers (1 for a lab, 3 or more otherwise), forwarders, SeaweedFS nodes; or your
-   existing Kafka and S3.
+2. **Log queue and archive**: Kafka brokers (1 for a lab, 3 or more otherwise), forwarders, SeaweedFS nodes (1, or 3
+   or more); or your existing Kafka and S3.
 3. **High availability**: every single point of failure that remains. Add a machine in an earlier stage, or accept it.
 4. **Modules**: the package (Minimal, Full, Custom) and the count of each tool.
 
@@ -93,6 +93,22 @@ docker exec -it siem-bootstrap siemctl design apply
 ```
 
 `siemctl design --help` lists every subcommand (counts, package, existing components, accept-spof, lock, unlock).
+
+**One machine per component, or a cluster.** One machine of each core component (1 indexer, 1 manager, 1 dashboard,
+1 broker, 1 forwarder, 1 SeaweedFS) works: the high availability stage lists each single point of failure, and you
+accept them with `siemctl design accept-spof all`. With several machines they form one cluster that fails over by
+itself (see the README section "High availability: what fails over"). 2 indexers, 2 brokers, 2 SeaweedFS machines
+and 2 OpenBao nodes are refused, because losing one machine would stop them.
+
+**Floating addresses.** Syslog devices and analysts use one address. With 2 or more forwarders or dashboards, give
+each group a free IPv4 address in the machines' own network; it moves to a healthy machine within seconds:
+
+```bash
+docker exec -it siem-bootstrap siemctl design option intake_vip=10.20.0.50,dashboard_vip=10.20.0.51
+```
+
+Point syslog devices and HTTP senders at `intake_vip`, and analysts at `https://<dashboard_vip>/`. The machines must
+share one layer-2 network; in a cloud that does not let an address move between VMs, use its load balancer instead.
 
 **Components you already run** (Wazuh, Kafka, S3, Prometheus, MISP, DFIR-IRIS, Shuffle, Keycloak, OpenBao): answer
 "Already have it?", give the address and credentials, press **Check connection**, and apply on your side the settings
@@ -301,6 +317,10 @@ sudo bash /tmp/siem-install.sh --refresh --force
 `--force` repeats every step with the new scripts; each step is safe to run again. The bootstrap data directory of
 an older release opens with the new server as it is (tested from 0.1.x).
 
+From 0.3.x to 0.4.0, `--refresh` (without `--force`) is enough: on the forwarders and the indexers it moves the
+archive and the snapshots to the local S3 balancer. Run it on one indexer at a time, because the indexer restarts
+when its S3 endpoint changes.
+
 Components themselves (Wazuh, Kafka, OpenBao...) are upgraded with their own procedures, as for any installation of
 them. The pinned versions of each release are in `node/versions.env`.
 
@@ -317,6 +337,7 @@ health check "ports listening on the network that no planned role uses" reports 
 | Admin | `admin_cidr` (else `trusted_cidr`) | web UIs and admin APIs: dashboard 443, Grafana 3000, Keycloak 8443, Velociraptor GUI 8889, Shuffle 3001/3443, MISP, IRIS and the other module UIs |
 | Local only | never opened | Prometheus 9090, Keycloak management 9000, Velociraptor API 8001 |
 | SSH | `admin_cidr`, `cluster_cidr`, the bootstrap server and the sessions open during the install; from anywhere when `admin_cidr` is empty | the SSH port in use |
+| VRRP (IP protocol 112) | the cluster machines | only on forwarders and dashboards with a floating address |
 
 ## 11. Security checklist
 

@@ -33,7 +33,7 @@ from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from . import checks, design as wizard, handover, pki, remote, topology, vault
 from .config import (ALWAYS_IN_BUNDLE, DEFAULT_OPTIONS, DOCKER_ROLES, EXISTING, EXPORT_GROUPS, GROUPS, NODE_DIR, PHASES,
                      EXPANSION_LOCKED, ROLE_BY_ID, ROLE_IDS, ROLES, SECRET_GROUPS, SECRET_SHARED, SOURCES,
-                     WAZUH_ROLES, port_classes)
+                     VIP_OPTIONS, WAZUH_ROLES, port_classes)
 from .db import DB
 
 STATUS_OK = {"healthy"}
@@ -709,7 +709,14 @@ def create_app(data_dir: Path, node_dir: Path = NODE_DIR, background: bool = Tru
         names += [r["name"] for r in db.q("SELECT name FROM node_roles WHERE node_id=?", (node_id,))]
         names += [str(x) for x in body.get("extra_dns", [])][:10]
         names.append("localhost")
-        cert, key = pki.issue_cert(ca_cert, ca_key, node["hostname"], names, [node["ip"], "127.0.0.1"],
+        # A machine that may hold a floating address also gets it in its certificate (decided here from the
+        # plan, never from the request, so a node cannot obtain a certificate for another machine's address)
+        ips = [node["ip"], "127.0.0.1"]
+        node_roles = {r["role"] for r in db.q("SELECT role FROM node_roles WHERE node_id=?", (node_id,))}
+        for role, opt in VIP_OPTIONS.items():
+            if role in node_roles and opts.get(opt):
+                ips.append(str(opts[opt]))
+        cert, key = pki.issue_cert(ca_cert, ca_key, node["hostname"], names, ips,
                                    rsa=bool(body.get("rsa")))
         db.x("INSERT INTO certs(node_id,common_name,cert_pem,issued_at) VALUES(?,?,?,?)",
              (node_id, node["hostname"], cert.decode(), time.time()))
@@ -875,6 +882,8 @@ def create_app(data_dir: Path, node_dir: Path = NODE_DIR, background: bool = Tru
         if not d:
             d = wizard.from_plan(plan, plan.get("tier", plan.get("preset", "small")))
             db.meta_set("design", d)
+        # the HA stage checks whether roles with several machines have their floating address set
+        d["vips"] = {o: opts.get(o, "") for o in VIP_OPTIONS.values()}
         return d
 
     def design_save(d: dict) -> dict:
@@ -1068,7 +1077,8 @@ def create_app(data_dir: Path, node_dir: Path = NODE_DIR, background: bool = Tru
 
     @app.post("/ui/api/design/options", dependencies=[Depends(require_admin)])
     def ui_design_options(body: dict) -> dict:
-        """Network options (trusted_cidr, cluster_cidr, admin_cidr) and the Wazuh version running on the cluster."""
+        """Network options (trusted_cidr, cluster_cidr, admin_cidr), floating addresses (intake_vip, dashboard_vip)
+        and the Wazuh version running on the cluster."""
         import ipaddress
         changed = {}
         for k, v in body.items():
@@ -1083,13 +1093,27 @@ def create_app(data_dir: Path, node_dir: Path = NODE_DIR, background: bool = Tru
                         raise HTTPException(400, f"{k}: only IPv4 networks are supported")
                     v = str(net)
                 changed[k] = v
+            elif k in VIP_OPTIONS.values():
+                if v:
+                    try:
+                        addr = ipaddress.ip_address(v)
+                    except ValueError:
+                        raise HTTPException(400, f"{k} must be a single IPv4 address such as 10.20.0.50")
+                    if addr.version != 4:
+                        raise HTTPException(400, f"{k}: only IPv4 addresses are supported")
+                    if db.one("SELECT 1 FROM nodes WHERE ip=?", (v,)):
+                        raise HTTPException(400, f"{k} {v} is already a machine's address: pick a free one")
+                    other = [o for o in VIP_OPTIONS.values() if o != k and opts.get(o) == v]
+                    if other:
+                        raise HTTPException(400, f"{k} {v} is already used by {other[0]}")
+                changed[k] = v
             elif k == "wazuh_version":
                 if v and not re.fullmatch(r"4\.\d+\.\d+", v):
                     raise HTTPException(400, "wazuh_version must be a Wazuh 4.x version such as 4.14.12")
                 changed["live_versions"] = dict(opts.get("live_versions") or {}, wazuh=v) if v else \
                     {x: y for x, y in (opts.get("live_versions") or {}).items() if x != "wazuh"}
             else:
-                raise HTTPException(400, f"Unknown option {k} (allowed: {', '.join(NETWORK_OPTIONS)}, wazuh_version)")
+                raise HTTPException(400, f"Unknown option {k} (allowed: {', '.join(NETWORK_OPTIONS + tuple(VIP_OPTIONS.values()))}, wazuh_version)")
         opts.update(changed)
         disk = json.loads((data_dir / "plan.json").read_text())
         disk.setdefault("options", {}).update(changed)
@@ -1101,7 +1125,10 @@ def create_app(data_dir: Path, node_dir: Path = NODE_DIR, background: bool = Tru
             if db.q("SELECT 1 FROM nodes LIMIT 1"):
                 db.event("warn", "Machines are already installed: run install.sh --refresh --force on them to apply "
                                  "new network options to their firewall")
-        return {k: opts.get(k) for k in NETWORK_OPTIONS + ("live_versions",)}
+        if any(k in VIP_OPTIONS.values() for k in changed) and db.q("SELECT 1 FROM nodes LIMIT 1"):
+            db.event("warn", "Floating address changed: run install.sh --refresh on the forwarders or dashboards, and "
+                             "install.sh --renew-cert on the forwarders so their certificate names the new address")
+        return {k: opts.get(k) for k in NETWORK_OPTIONS + tuple(VIP_OPTIONS.values()) + ("live_versions",)}
 
     @app.post("/ui/api/design/apply", dependencies=[Depends(require_admin)])
     def ui_design_apply() -> dict:

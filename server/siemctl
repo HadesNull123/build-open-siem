@@ -763,7 +763,7 @@ def cmd_design(a: argparse.Namespace) -> None:
         body = {}
         for kv in (a.value or "").split(","):
             if "=" not in kv:
-                sys.exit("Use KEY=VALUE[,KEY=VALUE]: trusted_cidr, cluster_cidr, admin_cidr, wazuh_version")
+                sys.exit("Use KEY=VALUE[,KEY=VALUE]: trusted_cidr, cluster_cidr, admin_cidr, intake_vip, dashboard_vip, wazuh_version")
             k, v = kv.split("=", 1)
             body[k.strip()] = v.strip()
         print(json.dumps(server_api(a, "POST", "/ui/api/design/options", body), indent=2))
@@ -980,7 +980,7 @@ def main() -> None:
                                       "option", "accept-spof", "lock", "unlock", "apply"])
     p.add_argument("value", nargs="?", default="", help="tier name, package, role=count list, component, stage, "
                    "for accept-spof a comma separated list of ids (or all), for option KEY=VALUE pairs "
-                   "(trusted_cidr, cluster_cidr, admin_cidr, wazuh_version)")
+                   "(trusted_cidr, cluster_cidr, admin_cidr, intake_vip, dashboard_vip, wazuh_version)")
     p.add_argument("--remove", action="store_true", help="with 'existing': install the component instead")
     p.add_argument("--json", action="store_true")
     p.add_argument("--yes", action="store_true", help="answer yes to the confirmation")

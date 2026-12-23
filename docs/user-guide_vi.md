@@ -74,8 +74,8 @@ Sau khi khởi động lại máy bootstrap, mở khoá máy chủ lần nữa: 
 mở.
 
 1. **Lõi Wazuh**: indexer (1, hoặc từ 3 trở lên), manager, dashboard. Chọn "I already have Wazuh" nếu bạn đã có Wazuh.
-2. **Hàng đợi log và lưu trữ**: broker Kafka (1 cho lab, còn lại từ 3 trở lên), forwarder, node SeaweedFS; hoặc Kafka và
-   S3 bạn đang có.
+2. **Hàng đợi log và lưu trữ**: broker Kafka (1 cho lab, còn lại từ 3 trở lên), forwarder, node SeaweedFS (1, hoặc từ 3
+   trở lên); hoặc Kafka và S3 bạn đang có.
 3. **Tính sẵn sàng cao**: mọi điểm lỗi đơn còn lại. Thêm máy ở giai đoạn trước, hoặc chấp nhận nó.
 4. **Module**: gói (Minimal, Full, Custom) và số lượng của từng công cụ.
 
@@ -92,6 +92,23 @@ docker exec -it siem-bootstrap siemctl design apply
 ```
 
 `siemctl design --help` liệt kê mọi lệnh con (counts, package, existing, accept-spof, lock, unlock).
+
+**Mỗi thành phần một máy, hoặc một cụm.** Mỗi thành phần lõi chạy một máy (1 indexer, 1 manager, 1 dashboard, 1 broker,
+1 forwarder, 1 SeaweedFS) vẫn được: giai đoạn tính sẵn sàng cao liệt kê từng điểm lỗi đơn, và bạn chấp nhận chúng bằng
+`siemctl design accept-spof all`. Khi có nhiều máy, chúng hợp thành một cụm tự chuyển khi có máy hỏng (xem mục
+"High availability: what fails over" trong README). 2 indexer, 2 broker, 2 máy SeaweedFS và 2 node OpenBao bị từ chối,
+vì mất một máy là cả nhóm dừng.
+
+**Địa chỉ nổi.** Thiết bị gửi syslog và người phân tích chỉ dùng một địa chỉ. Khi có từ 2 forwarder hoặc 2 dashboard trở
+lên, hãy cấp cho mỗi nhóm một địa chỉ IPv4 còn trống trong chính mạng của các máy; địa chỉ này chuyển sang máy còn khoẻ
+trong vài giây:
+
+```bash
+docker exec -it siem-bootstrap siemctl design option intake_vip=10.20.0.50,dashboard_vip=10.20.0.51
+```
+
+Trỏ thiết bị syslog và nguồn gửi HTTP vào `intake_vip`, người phân tích vào `https://<dashboard_vip>/`. Các máy phải chung
+một mạng lớp 2; trên đám mây không cho một địa chỉ chuyển giữa các VM, hãy dùng bộ cân bằng tải của nhà cung cấp.
 
 **Thành phần bạn đang chạy sẵn** (Wazuh, Kafka, S3, Prometheus, MISP, DFIR-IRIS, Shuffle, Keycloak, OpenBao): trả lời
 "Already have it?", nhập địa chỉ và thông tin đăng nhập, bấm **Check connection**, rồi áp dụng bên phía bạn các thiết lập
@@ -297,6 +314,10 @@ sudo bash /tmp/siem-install.sh --refresh --force
 `--force` lặp lại mọi bước bằng các script mới; mỗi bước đều an toàn khi chạy lại. Thư mục dữ liệu bootstrap của bản cũ
 mở được bằng máy chủ mới mà không cần sửa (đã kiểm thử từ 0.1.x).
 
+Từ 0.3.x lên 0.4.0, chỉ cần `--refresh` (không cần `--force`): trên forwarder và indexer, lệnh này chuyển kho lưu trữ log
+và snapshot sang bộ cân bằng S3 cục bộ. Chạy lần lượt từng indexer một, vì indexer khởi động lại khi địa chỉ S3 của nó
+thay đổi.
+
 Bản thân các thành phần (Wazuh, Kafka, OpenBao...) được nâng cấp theo quy trình riêng của chúng, như với bất kỳ bản cài
 nào. Phiên bản cố định của mỗi bản phát hành nằm trong `node/versions.env`.
 
@@ -313,6 +334,7 @@ nftables tuỳ chọn đều dùng chung các nhóm này. Một máy không bao 
 | Quản trị | `admin_cidr` (nếu trống thì `trusted_cidr`) | giao diện web và API quản trị: dashboard 443, Grafana 3000, Keycloak 8443, giao diện Velociraptor 8889, Shuffle 3001/3443, MISP, IRIS và giao diện của các module khác |
 | Chỉ localhost | không bao giờ mở | Prometheus 9090, quản trị Keycloak 9000, API Velociraptor 8001 |
 | SSH | `admin_cidr`, `cluster_cidr`, máy chủ bootstrap và các phiên đang mở lúc cài; mở cho mọi nơi khi `admin_cidr` trống | cổng SSH đang dùng |
+| VRRP (giao thức IP 112) | các máy trong cụm | chỉ trên forwarder và dashboard có địa chỉ nổi |
 
 ## 11. Danh sách kiểm tra bảo mật
 
