@@ -3,6 +3,38 @@
 All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses [Semantic Versioning](https://semver.org/).
 
+## [0.3.0] - 2026-12-23
+
+### Added
+- Adding machines after the bootstrap server is gone: `siemctl restore --package FILE` and
+  `install-bootstrap.sh --restore FILE` start a new bootstrap server from the handover package (same CA, secrets,
+  machines, discovery facts; new install password and web accounts). The Wazuh version running on the managers is
+  read from their API (or `--wazuh-version`, or `siemctl design option wazuh_version=`), and new machines install the
+  Wazuh agent at that version. Core roles that need their project's join procedure (Wazuh indexer, manager,
+  dashboard, Kafka, SeaweedFS, OpenBao) are refused with the reason.
+- `install.sh --refresh`: register again with the roles and options recorded on the machine, re-run the steps that
+  depend on the other machines (Wazuh integrations, Prometheus targets, Keycloak clients, firewall), then the health
+  checks. `siemctl expansion` lists the installed machines that need it and why.
+- Certificate expiry: each machine publishes the end dates of its certificates to node_exporter daily, Prometheus
+  alert `CertExpiringSoon` (30 days), health check, and `install.sh --renew-cert`.
+- Network options `cluster_cidr` and `admin_cidr` (init flags, `install-bootstrap.sh --cluster-cidr/--admin-cidr`,
+  `siemctl design option`, API `/ui/api/design/options`).
+- The handover package carries `kv.json` (discovery facts) and `design.json`; packages from 0.2.x are restored too
+  (facts rebuilt from the machines).
+- docs/user-guide.md: step-by-step guide from the first command to adding modules months later.
+- tests/expansion-test.py (50 checks); e2e test exercises `--refresh` and `--renew-cert` on installed machines.
+
+### Changed
+- Ports have one owner: cluster ports only accept `cluster_cidr`, log intake `trusted_cidr`, web UIs `admin_cidr`;
+  loopback-only ports (Prometheus 9090, Keycloak management 9000, Velociraptor API 8001) are never opened. UFW,
+  Docker's `DOCKER-USER` chain (per class, on the original port, rewritten on every run) and the optional nftables
+  firewall share these classes. Before, every role port was open to the whole log-source network.
+- SSH is limited to the admin network, the cluster, the bootstrap server and the open sessions when `admin_cidr`
+  is set.
+- The Wazuh manager's syslog listener on 514 is configured and opened only when logs bypass the queue; managers
+  installed by 0.2.x drop it on `--refresh --force`.
+- A machine that registers again (re-run or refresh) is active until it finishes again.
+
 ## [0.2.1] - 2026-12-22
 
 ### Fixed

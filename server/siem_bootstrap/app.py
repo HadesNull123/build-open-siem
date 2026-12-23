@@ -32,8 +32,8 @@ from fastapi.security import HTTPBasic, HTTPBasicCredentials
 
 from . import checks, design as wizard, handover, pki, remote, topology, vault
 from .config import (ALWAYS_IN_BUNDLE, DEFAULT_OPTIONS, DOCKER_ROLES, EXISTING, EXPORT_GROUPS, GROUPS, NODE_DIR, PHASES,
-                     ROLE_BY_ID, ROLE_IDS, ROLES, SECRET_GROUPS, SECRET_SHARED, SOURCES,
-                     WAZUH_ROLES)
+                     EXPANSION_LOCKED, ROLE_BY_ID, ROLE_IDS, ROLES, SECRET_GROUPS, SECRET_SHARED, SOURCES,
+                     WAZUH_ROLES, port_classes)
 from .db import DB
 
 STATUS_OK = {"healthy"}
@@ -536,6 +536,10 @@ def create_app(data_dir: Path, node_dir: Path = NODE_DIR, background: bool = Tru
                     raise HTTPException(409, f"Role {r} already has the {need} machines planned")
                 if r in WAZUH_ROLES and db.meta_get("wazuh_config_locked"):
                     raise HTTPException(409, "The Wazuh configuration has been generated, no more Wazuh nodes are accepted")
+                if r in EXPANSION_LOCKED and db.meta_get("restored_from"):
+                    raise HTTPException(409, f"Role {r} cannot join a cluster restored from a handover package: it joins a "
+                                             "running cluster with its own certificates or quorum. Follow the project's "
+                                             "own procedure to add it (see docs/user-guide.md, 'Adding machines later')")
             final = list(dict.fromkeys(["common"] + list(have.keys()) + requested))
             # Log path: not shipped / through a forwarder (Vector) / straight to Wazuh (default)
             ls = body.get("log_shipping") or {}
@@ -593,7 +597,9 @@ def create_app(data_dir: Path, node_dir: Path = NODE_DIR, background: bool = Tru
             token = pki.gen_token(32)
             now = time.time()
             if existing:
-                db.x("UPDATE nodes SET token_hash=?, last_seen=?, os=?, fqdn=? WHERE id=?",
+                # A finished machine that registers again (re-run, or --refresh after machines were added) is
+                # active until it finishes again
+                db.x("UPDATE nodes SET token_hash=?, last_seen=?, os=?, fqdn=?, finalized_at=NULL WHERE id=?",
                      (pki.fast_hash(token), now, body.get("os"), body.get("fqdn"), node_id))
             else:
                 db.x("INSERT INTO nodes(id,hostname,ip,fqdn,os,token_hash,registered_at,last_seen) "
@@ -627,7 +633,9 @@ def create_app(data_dir: Path, node_dir: Path = NODE_DIR, background: bool = Tru
         hard = {"enabled": bool(hard.get("enabled")),
                 "level": 2 if str(hard.get("level", opts.get("hardening_level", 1))) == "2" else 1,
                 "ssh_key_only": bool(hard.get("ssh_key_only"))}
-        open_ports = sorted({p for r in assigned for p in ROLE_BY_ID[r]["ports"]})
+        pc_opts = dict(opts, _plan_roles=plan["roles"], _external_kafka=bool(plan.get("external", {}).get("kafka")))
+        pclasses = port_classes(list(assigned), pc_opts)
+        open_ports = sorted({p for v in pclasses.values() for p in v} - {9100})
         log_shipping = {"enabled": ship, "via": via if ship else "none"}
         versions = "latest" if body.get("versions") == "latest" else "pinned"
         sources = [x for x in (body.get("sources") or []) if x in SOURCES]
@@ -637,7 +645,8 @@ def create_app(data_dir: Path, node_dir: Path = NODE_DIR, background: bool = Tru
                                             "versions": versions, "sources": sources, "firewall": fw})
         db.event("info", f"Node {hostname} ({ip}) registered roles: {', '.join(final)}", node_id)
         return {"node_id": node_id, "node_token": token, "roles": assigned,
-                "deploy_mode": mode, "hardening": hard, "firewall": fw, "open_ports": open_ports, "log_shipping": log_shipping,
+                "deploy_mode": mode, "hardening": hard, "firewall": fw, "open_ports": open_ports, "port_classes": pclasses,
+                "manager_syslog": 514 in pclasses["intake"], "log_shipping": log_shipping,
                 "versions": versions, "sources": sources, "order": [r for r in ROLE_IDS if r in assigned], "options": opts,
                 "cluster_name": plan.get("cluster_name"), "bootstrap_url": plan["bootstrap_url"]}
 
@@ -1055,6 +1064,45 @@ def create_app(data_dir: Path, node_dir: Path = NODE_DIR, background: bool = Tru
         out["warnings_on_lock"] = warns
         return out
 
+    NETWORK_OPTIONS = ("trusted_cidr", "cluster_cidr", "admin_cidr")
+
+    @app.post("/ui/api/design/options", dependencies=[Depends(require_admin)])
+    def ui_design_options(body: dict) -> dict:
+        """Network options (trusted_cidr, cluster_cidr, admin_cidr) and the Wazuh version running on the cluster."""
+        import ipaddress
+        changed = {}
+        for k, v in body.items():
+            v = str(v).strip()
+            if k in NETWORK_OPTIONS:
+                if v or k == "trusted_cidr":
+                    try:
+                        net = ipaddress.ip_network(v, strict=False)
+                    except ValueError:
+                        raise HTTPException(400, f"{k} must be a network such as 10.20.0.0/24")
+                    if net.version != 4:
+                        raise HTTPException(400, f"{k}: only IPv4 networks are supported")
+                    v = str(net)
+                changed[k] = v
+            elif k == "wazuh_version":
+                if v and not re.fullmatch(r"4\.\d+\.\d+", v):
+                    raise HTTPException(400, "wazuh_version must be a Wazuh 4.x version such as 4.14.12")
+                changed["live_versions"] = dict(opts.get("live_versions") or {}, wazuh=v) if v else \
+                    {x: y for x, y in (opts.get("live_versions") or {}).items() if x != "wazuh"}
+            else:
+                raise HTTPException(400, f"Unknown option {k} (allowed: {', '.join(NETWORK_OPTIONS)}, wazuh_version)")
+        opts.update(changed)
+        disk = json.loads((data_dir / "plan.json").read_text())
+        disk.setdefault("options", {}).update(changed)
+        tmp = data_dir / "plan.json.tmp"
+        tmp.write_text(json.dumps(disk, indent=2))
+        tmp.replace(data_dir / "plan.json")
+        if changed:
+            db.event("info", "Options changed: " + ", ".join(f"{k}={v}" for k, v in changed.items()))
+            if db.q("SELECT 1 FROM nodes LIMIT 1"):
+                db.event("warn", "Machines are already installed: run install.sh --refresh --force on them to apply "
+                                 "new network options to their firewall")
+        return {k: opts.get(k) for k in NETWORK_OPTIONS + ("live_versions",)}
+
     @app.post("/ui/api/design/apply", dependencies=[Depends(require_admin)])
     def ui_design_apply() -> dict:
         d = design_get()
@@ -1071,6 +1119,11 @@ def create_app(data_dir: Path, node_dir: Path = NODE_DIR, background: bool = Tru
             for r in WAZUH_ROLES:
                 if new["roles"].get(r, 0) != plan["roles"].get(r, 0):
                     raise HTTPException(409, "The Wazuh configuration was generated: the Wazuh counts cannot change any more")
+        if db.meta_get("restored_from"):
+            for r in sorted(EXPANSION_LOCKED):
+                if new["roles"].get(r, 0) > plan["roles"].get(r, 0):
+                    raise HTTPException(409, f"This cluster was restored from a handover package: {r} machines cannot be "
+                                             "added by the installer (see docs/user-guide.md, 'Adding machines later')")
         if db.key is None and new["external"]:
             raise HTTPException(503, "The vault is locked")
         # Hand the existing components to the nodes the same way the bundled ones publish themselves
@@ -1123,6 +1176,50 @@ def create_app(data_dir: Path, node_dir: Path = NODE_DIR, background: bool = Tru
         return design_save(d)
 
     # ---------------------------------------------------------- admin UI
+    def expansion_refresh() -> list[dict]:
+        """Finished machines that must run 'install.sh --refresh' because machines were added after they finished."""
+        import ipaddress
+        rows = role_rows()
+        nodes = [dict(n) for n in db.q("SELECT * FROM nodes")]
+        roles_of = {n["id"]: {r["role"]: r for r in rows if r["node_id"] == n["id"]} for n in nodes}
+        cnet = None
+        try:
+            cnet = ipaddress.ip_network(opts.get("cluster_cidr") or "", strict=False) if opts.get("cluster_cidr") else None
+        except ValueError:
+            cnet = None
+        out = []
+        for f in nodes:
+            if not f["finalized_at"]:
+                continue
+            later = [n for n in nodes if n["id"] != f["id"] and n["registered_at"] > f["finalized_at"]]
+            if not later:
+                continue
+            fr, why = roles_of[f["id"]], []
+            for n in later:
+                nr = roles_of[n["id"]]
+                if "kafka" in fr and fr["kafka"]["ordinal"] == 1 and \
+                        set(nr) & {"log-pipeline", "wazuh-server", "wazuh-queue-consumer", "selftest"}:
+                    why.append(f"Kafka access (ACLs) for {n['hostname']}")
+                fw = (db.meta_get(f"node_opts/{f['id']}", {}) or {}).get("firewall") or {}
+                if fw.get("enabled") and not (cnet and ipaddress.ip_address(n["ip"]) in cnet):
+                    why.append(f"host firewall: allow {n['hostname']} ({n['ip']})")
+                if "monitoring" in fr:
+                    why.append(f"Prometheus: scrape {n['hostname']}")
+                if "wazuh-server" in fr:
+                    for m in ("misp", "dfir-iris", "shuffle"):
+                        if m in nr:
+                            why.append(f"Wazuh: wire in {m} on {n['hostname']}")
+                if "keycloak" in fr and "monitoring" in nr:
+                    why.append(f"Keycloak: SSO client for Grafana on {n['hostname']}")
+            if why:
+                out.append({"hostname": f["hostname"], "ip": f["ip"], "why": list(dict.fromkeys(why))})
+        return out
+
+    @app.get("/ui/api/expansion", dependencies=[Depends(require_viewer)])
+    def ui_expansion() -> dict:
+        return {"restored_from": db.meta_get("restored_from"), "live_versions": opts.get("live_versions") or {},
+                "refresh": expansion_refresh()}
+
     @app.get("/ui/api/state", dependencies=[Depends(require_viewer)])
     def ui_state() -> dict:
         st = compute_state()

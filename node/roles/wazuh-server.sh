@@ -6,6 +6,8 @@ source "$SIEM_HOME/bundle/lib/wazuh.sh"
 # shellcheck source=../lib/vector.sh
 source "$SIEM_HOME/bundle/lib/vector.sh"
 STEPS=(prepare wait_indexer install enrollment syslog_input queue_consumer local_rules integrations)
+# Re-run by install.sh --refresh when machines or modules are added to the cluster later
+REFRESH_STEPS=(syslog_input integrations)
 SPOOL=/var/ossec/logs/siem-queue
 OSSEC=/var/ossec
 
@@ -46,8 +48,26 @@ s_enrollment() {
   svc_start wazuh-manager
 }
 
+# 514/tcp syslog listener: only when logs reach the manager straight from forwarders or devices (no queue, or
+# log_path direct). On the queue path every line arrives through the local spool, so the port stays closed.
+manager_syslog() { [[ "$(json_get "$SIEM_ETC/node.json" "d.get('manager_syslog', True)")" == True ]]; }
+
 s_syslog_input() {
   local cidr; cidr="$(plan_opt trusted_cidr)"
+  if ! manager_syslog; then
+    if grep -q 'siem-installer: syslog' "$OSSEC/etc/ossec.conf"; then
+      # Installed by 0.2.x: remove the listener, the queue path does not use it
+      python3 - "$OSSEC/etc/ossec.conf" <<'PY'
+import re, sys
+p = sys.argv[1]; t = open(p).read()
+t = re.sub(r"\n?<ossec_config>\s*<!-- siem-installer: syslog.*?</ossec_config>\n?", "\n", t, flags=re.S)
+open(p, "w").write(t)
+PY
+      svc_start wazuh-manager
+    fi
+    echo "Logs arrive through the queue: no syslog listener on 514"
+    return 0
+  fi
   if ! grep -q 'siem-installer: syslog' "$OSSEC/etc/ossec.conf"; then
     cat >>"$OSSEC/etc/ossec.conf" <<XML
 
@@ -430,7 +450,8 @@ role_health() {
   local n; n="$(planned_count wazuh-server)"
   hc_svc wazuh-manager
   hc_svc filebeat
-  hc_port 1514; hc_port 1515; hc_port 55000; hc_port 514
+  hc_port 1514; hc_port 1515; hc_port 55000
+  if manager_syslog; then hc_port 514; else hc "no syslog listener on 514 (logs arrive through the queue)" bash -c "! ss -Hltn | grep -q ':514 '"; fi
   hc "Wazuh API login works (user wazuh-wui)" api_token
   hc "Filebeat can reach the indexer" filebeat test output
   hc "agent enrollment password enabled" grep -q '<use_password>yes</use_password>' "$OSSEC/etc/ossec.conf"

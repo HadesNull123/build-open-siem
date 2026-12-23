@@ -17,6 +17,8 @@
 # shellcheck source=../lib/vector.sh
 source "$SIEM_HOME/bundle/lib/vector.sh"
 STEPS=(install wait_manager tls haproxy config service)
+# Re-run by install.sh --refresh when machines or modules are added to the cluster later
+REFRESH_STEPS=(haproxy)
 VCFG=/etc/vector/vector.yaml
 
 has_source() { json_get "$SIEM_ETC/node.json" "'$1' in d.get('sources', [])" | grep -q True; }

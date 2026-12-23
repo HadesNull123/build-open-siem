@@ -5,7 +5,7 @@
 **Deploy a complete open-source SIEM, XDR and SOC stack (Wazuh, Kafka, Vector, SeaweedFS, Suricata, Zeek, MISP, Shuffle, DFIR-IRIS, Velociraptor, Keycloak, OpenBao, Falco, Kyverno and 30+ more) on plain VMs, from one temporary bootstrap server: a staged setup wizard, Minimal / Full / Custom packages, every log through a Kafka queue, remote install over SSH, CIS hardening, an optional host firewall, end-to-end verification, a live topology map, a final report, and a safe decommission of the bootstrap server.**
 
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
-![Version](https://img.shields.io/badge/version-0.2.1-informational)
+![Version](https://img.shields.io/badge/version-0.3.0-informational)
 ![Target OS](https://img.shields.io/badge/target-Ubuntu%2022.04%20%7C%2024.04%20%7C%20Debian%2012-E95420?logo=ubuntu&logoColor=white)
 ![Bootstrap](https://img.shields.io/badge/bootstrap-FastAPI%20%2B%20SQLite-009688?logo=fastapi&logoColor=white)
 ![Console](https://img.shields.io/badge/console-Next.js%20%2B%20Tailwind%20%2B%20shadcn%2Fui-000000?logo=nextdotjs&logoColor=white)
@@ -27,7 +27,7 @@
 - [Installing the nodes](#installing-the-nodes)
   - [Remote install over SSH](#remote-install-over-ssh)
   - [Exported scripts](#exported-scripts)
-  - [Host firewall (optional)](#host-firewall-optional)
+  - [Ports and the firewalls](#ports-and-the-firewalls)
 - [The log pipeline: everything through a queue](#the-log-pipeline-everything-through-a-queue)
 - [Capacity and sizing](#capacity-and-sizing)
 - [Components and roles](#components-and-roles)
@@ -45,7 +45,7 @@
 - [Roadmap and known limitations](#roadmap-and-known-limitations)
 - [Contributing, security and license](#contributing-security-and-license)
 
-The full architecture, the design decisions and the phased rollout plan are in [docs/deployment-plan.md](docs/deployment-plan.md).
+Step-by-step instructions, from the first command to adding modules months later, are in the **[user guide](docs/user-guide.md)**. The full architecture, the design decisions and the phased rollout plan are in [docs/deployment-plan.md](docs/deployment-plan.md).
 
 ## Why
 
@@ -110,6 +110,8 @@ sequenceDiagram
 - **Tools are wired together, then proven to work** with synthetic events through every flow. The cluster is `COMPLETE` only when every node and every integration passes.
 - **Topology map** in the console and as a self-contained SVG in the report and the handover package.
 - **Safe decommission**: checks, encrypted handover package, copy of the secrets and CA key to OpenBao, then a wipe that overwrites every file.
+- **Add modules months later**: `siemctl restore` (or `install-bootstrap.sh --restore`) starts a new bootstrap server from the handover package with the same CA and secrets; new machines follow the Wazuh version that runs now, and `install.sh --refresh` updates the machines that must know about them.
+- **Every port has an owner**: each port belongs to the cluster, log-intake or admin network (`cluster_cidr`, `trusted_cidr`, `admin_cidr`), and UFW, Docker's chain and the optional nftables firewall all follow the same classes.
 - **New console**: Next.js server rendering, Tailwind CSS, shadcn/ui, responsive, dark and light themes, CSRF protection, strict security headers.
 - **Script export** per tool, per group or all-in-one, with each tool's name, purpose and category written in the script.
 - **Runs anywhere**: plain VMs on any hypervisor or cloud; SeaweedFS is the default object store; no virtual IP and no Kubernetes needed for the SOC tools.
@@ -289,11 +291,17 @@ siemctl export-scripts --mode single --roles openbao --versions latest --out-dir
 
 Useful node flags: `--list`, `--role a,b`, `--harden/--no-harden`, `--cis-level 1|2`, `--firewall/--no-firewall`, `--admin-cidr`, `--ssh-key-only`, `--deploy-mode auto|native|docker`, `--ship-logs yes|no`, `--forwarder auto|vector-N|direct`, `--versions pinned|latest`, `--sources a,b`, `--force`, `--no-wait`, `--skip-os-check`, `--verbose`.
 
-**Re-running and upgrading**: running the installer again on an installed node is safe: it registers again with the install password, skips every step already done and leaves the services running. To apply a newer release to an installed node, re-run it with `--force`, which repeats every step with the new scripts (for example, 0.2.1 moves the managers from one spool file per day to a single file and drains the old files first). A bootstrap data directory from an older release opens with the new server as it is.
+**Re-running and upgrading**: running the installer again on an installed node is safe: it registers again with the install password, skips every step already done and leaves the services running. `--refresh` does the same with the roles and options recorded on the machine and re-runs the steps that depend on the other machines (after machines or modules were added). To apply a newer release to an installed node, run `--refresh --force`, which repeats every step with the new scripts. `--renew-cert` issues a new machine certificate (they last 825 days; Prometheus alerts 30 days before) and re-runs every step. A bootstrap data directory from an older release opens with the new server as it is.
+
+**Adding machines after the bootstrap server is gone**: `sudo ./install-bootstrap.sh --restore handover.tar.gz.enc` (or `siemctl restore --package FILE`) starts a new bootstrap server for the same cluster: same CA, secrets, machines and discovery facts, a new install password and new web accounts. It reads the Wazuh version running on the managers (or takes `--wazuh-version`), so new agents are never newer than the managers. Add modules in the wizard, install the new machines, then `siemctl expansion` lists the installed machines to refresh (Kafka ACLs, Wazuh integrations, Prometheus targets, firewall). Core roles that join a running cluster with their own certificates or quorum (Wazuh indexer, manager and dashboard, Kafka, SeaweedFS, OpenBao) are refused: add them with each project's procedure. Details in the [user guide](docs/user-guide.md#8-adding-machines-later).
 
 **Version mode**: `pinned` (default) installs the versions in [`node/versions.env`](node/versions.env) that this release was tested with. `latest` installs the newest stable release of each component at install time (never a pre-release); it is untested, the console warns, and the report lists the exact versions used. Wazuh stays on the 4.14 branch.
 
-### Host firewall (optional)
+### Ports and the firewalls
+
+Every port a role opens belongs to one class: **cluster** ports (indexer, Kafka, OpenBao, S3, metrics) accept only `cluster_cidr`, **intake** ports (agents, syslog, HTTP logs, decoys) accept the log sources in `trusted_cidr`, **admin** ports (web UIs) accept `admin_cidr`, and loopback-only ports (Prometheus 9090, Keycloak management 9000, Velociraptor API 8001) are never opened. With `admin_cidr` set, SSH is limited to the admin network, the cluster, the bootstrap server and the sessions open during the install; without it SSH stays open so nobody is locked out. The UFW rules of the hardening (on by default), the `DOCKER-USER` chain for published container ports (matched on the original port) and the optional nftables table below all use these classes. The manager's syslog port 514 is opened only when logs do not go through the queue. Set the three networks with `install-bootstrap.sh --trusted-cidr/--cluster-cidr/--admin-cidr` or `siemctl design option`; the full table is in the [user guide](docs/user-guide.md#10-ports-and-networks).
+
+#### Optional nftables allow-list
 
 Asked at install time, **off by default** (`[y/N]`, `--firewall`). It is its own nftables table (`inet siem_fw`), next to UFW and Docker's rules, built from the topology:
 
@@ -460,6 +468,8 @@ Deliberately **not** used: HashiCorp Vault (BSL since 2023, replaced by OpenBao)
 | Bootstrap container | Unprivileged user, read-only root filesystem, no capabilities, `no-new-privileges`. Starts **locked**: the vault passphrase is handed over with `siemctl unlock` through a tmpfs file read once and deleted. |
 | Internal traffic | Certificates from the internal CA: Kafka mTLS with per-client ACLs, forwarders (6514 requires a client certificate), consumers, OpenBao, Keycloak, Grafana, SeaweedFS. |
 | Agent enrollment | The managers present a certificate from the internal CA on 1515 and require the enrollment password; agents verify that certificate before sending the password. Tested after the bootstrap server was wiped: right CA and password enroll, a wrong password or another CA is refused. |
+| Network exposure | Ports in three classes (cluster, intake, admin) opened only to `cluster_cidr`, `trusted_cidr` and `admin_cidr`; loopback-only services never opened; SSH limited when `admin_cidr` is set; the exposure check reports any other listening port. |
+| Certificates | Machine certificates last 825 days; their end dates go to Prometheus daily and `CertExpiringSoon` fires 30 days before; `install.sh --renew-cert` renews. |
 | After install | Nodes keep an inventory and drop their token. No service configuration references the bootstrap server. The decommission hands the secrets over and wipes the server. |
 | Least privilege on nodes | Services run as dedicated system users; `hardening-post` sets configs and keys to `0600/0640` and reports unplanned listening ports. Containers run with `no-new-privileges` and dropped capabilities where the image allows it. |
 
@@ -540,6 +550,8 @@ Sandbox: 4 vCPU, Docker, official upstream images; no real VMs. The test scripts
 | Firewall: rules from the topology, SSH kept, rollback timer, Docker ports, reload at boot, off switch | `firewall-test.sh` | 25/25 pass |
 | Service resilience: `kill -9`, reboot, firewall reload, Compose units | `service-resilience-test.sh` | 10/10 pass |
 | Queue pipeline load ramp and failures (manager, broker, forwarder) | `pipeline-rig.sh`, `pipeline-load-test.sh` | See [Capacity and sizing](#capacity-and-sizing): 0 events lost |
+| Adding modules after decommission: handover package, `siemctl restore`, same CA and secrets, live Wazuh version, core roles refused, new module registers, `expansion` list, refresh; port classes and the UFW / DOCKER-USER / nftables rules built from them; network options | `expansion-test.py` | 50/50 pass |
+| Real installs in containers: exported and `curl` scripts, re-run (31 and 9 steps skipped), `--refresh` and `--renew-cert` on installed machines, cluster still COMPLETE, no secret in the database or log | `e2e-containers.sh` (`RERUN=1`) | pass |
 | Clients without a certificate or with another CA, on 6514 and Kafka | `cert-reject-test.sh` | 7/7 pass |
 | Brownfield checks against real Kafka, Wazuh manager, Prometheus and SeaweedFS S3 (positive and negative cases) | `brownfield-test.py` | 12/12 pass |
 | Decommission: complete cluster, handover, wipe, then a new agent enrolls without the bootstrap server | `decommission-test.py` | 9/9 pass |
@@ -573,6 +585,8 @@ A sample deployment report is in [docs/sample-report/](docs/sample-report/deploy
 ## Roadmap and known limitations
 
 - Wazuh 5.0 support (new installer paths, no Filebeat). This release targets the maintained 4.14 branch.
+- Adding Wazuh, Kafka, SeaweedFS or OpenBao nodes to a restored cluster (today: each project's own procedure); restore and expansion in the web console (today: `siemctl`).
+- Module web UIs that serve plain HTTP (GLPI, NetBox, DefectDojo, Dependency-Track, Oxidized, Caldera, ATT&CK Navigator) behind one HTTPS reverse proxy; today keep them on the admin network.
 - RHEL/Rocky support; air-gapped mirrors.
 - Real-VM CI (Vagrant or cloud) for every role.
 - Dedicated cluster-manager indexer nodes and hot/warm tiers for `large`.

@@ -4,6 +4,7 @@
   siemctl init      Create the CA, install password, web accounts and cluster plan (or leave it to the wizard)
   siemctl tools     List every tool by category, with what each package installs
   siemctl design    Setup wizard on the command line: stages, packages, existing components, apply
+  siemctl restore   New bootstrap server for an installed cluster, from its handover package (add modules later)
   siemctl remote    Install nodes over SSH from the bootstrap server (host key check, batch, resume)
   siemctl serve     Run the API + progress web UI (HTTPS)
   siemctl unlock    Unlock a server that is waiting for the vault passphrase (Docker)
@@ -124,10 +125,23 @@ def cmd_init(a: argparse.Namespace) -> None:
         opts["agent_on_all_nodes"] = False
         plan["roles"].setdefault("selftest", 3)
     if interactive and not a.plan:
-        opts["trusted_cidr"] = ask("IP range allowed to send syslog to the Wazuh manager", opts["trusted_cidr"])
+        opts["trusted_cidr"] = ask("Log-source network (agents, syslog, decoys)", opts["trusted_cidr"])
+        opts["cluster_cidr"] = ask("Network of the SIEM's own machines (empty = the log-source network)", opts["cluster_cidr"])
+        opts["admin_cidr"] = ask("Administrators' network for web UIs and SSH (empty = web UIs from the log-source "
+                                 "network, SSH from anywhere)", opts["admin_cidr"])
         ntp = ask("Internal NTP servers (comma separated, empty = default)", "")
         opts["ntp_servers"] = [x.strip() for x in ntp.split(",") if x.strip()]
         opts["agent_on_all_nodes"] = ask("Install the Wazuh agent on every machine (y/n)", "y").lower().startswith("y")
+    import ipaddress
+    for k in ("trusted_cidr", "cluster_cidr", "admin_cidr"):
+        v = getattr(a, k, None)
+        if v is not None:
+            opts[k] = v
+        if opts.get(k):
+            try:
+                opts[k] = str(ipaddress.ip_network(opts[k], strict=False))
+            except ValueError:
+                sys.exit(f"{k} must be a network such as 10.20.0.0/24")
     for k in plan["roles"]:
         if k not in ROLE_BY_ID:
             sys.exit(f"Role in the plan does not exist: {k}")
@@ -195,6 +209,137 @@ def cmd_init(a: argparse.Namespace) -> None:
     print(f"    {cmds['download_then_run']}")
     print("=" * 72)
     print("Store these passwords somewhere safe. If lost: siemctl reset-password install|admin|viewer")
+
+
+def cmd_restore(a: argparse.Namespace) -> None:
+    """New bootstrap server for an installed cluster, from its handover package (to add modules later)."""
+    from siem_bootstrap import restore
+    data = Path(a.data)
+    if (data / "plan.json").exists() and not a.force:
+        sys.exit(f"{data} already holds data. Use --force to start over (all previous state is lost).")
+    blob = Path(a.package).read_bytes()
+    if a.package_passphrase_file:
+        ppw = Path(a.package_passphrase_file).read_text().strip()
+    else:
+        ppw = getpass.getpass("Passphrase of the handover package: ")
+    try:
+        files = restore.read_package(blob, ppw)
+    except ValueError as e:
+        sys.exit(f"Cannot read the handover package: {e}")
+    del ppw
+    plan = json.loads(files["plan.json"])
+    old_url = plan.get("bootstrap_url", "")
+    url = a.url or (old_url if a.yes else ask("Address the nodes use to reach this bootstrap server",
+                                               old_url or f"https://{detect_ip()}:8443"))
+    u = urlparse(url)
+    if u.scheme != "https" or not u.hostname:
+        sys.exit("The URL must look like https://IP-or-name:port")
+    if a.force and data.exists():
+        shutil.rmtree(data)
+    data.mkdir(parents=True, exist_ok=True)
+    os.chmod(data, 0o700)
+
+    # Versions running on the cluster now: new machines match them
+    state = json.loads(files["state.json"])
+    managers = [n["ip"] for n in state.get("nodes", []) for r in n.get("roles", []) if r["role"] == "wazuh-server"]
+    live = dict(plan.get("options", {}).get("live_versions") or {})
+    if a.wazuh_version:
+        live["wazuh"] = a.wazuh_version.lstrip("v")
+        how = "given with --wazuh-version"
+    elif managers and not a.no_probe:
+        user, pw, ca = restore.wazuh_api_creds(files.get("secrets/wazuh/wazuh-install-files.tar"))
+        ver, how = restore.probe_wazuh_version(managers, user, pw, ca)
+        if ver:
+            live["wazuh"] = ver
+        else:
+            print(f"Could not read the Wazuh version from the managers ({how}).")
+            print("New Wazuh agents would use this release's pinned version. If your managers run another version,")
+            print("restore again with --wazuh-version X.Y.Z (agents must not be newer than the managers).")
+            how = ""
+    else:
+        how = "" if not managers else "probe skipped"
+    opts = dict(DEFAULT_OPTIONS)
+    opts.update(plan.get("options", {}))
+    opts["live_versions"] = live
+    old_cluster = plan.get("cluster_name")
+    plan.update({"bootstrap_url": url.rstrip("/"), "options": opts, "restored_at": time.time()})
+
+    passphrase = vault_passphrase(a, confirm=True)
+    ca_crt, ca_key = files["pki/ca.crt"], files["pki/ca.key.pem"]
+    host = u.hostname
+    ips = [host] if host.replace(".", "").isdigit() else []
+    dns = ([] if ips else [host]) + [socket.gethostname(), "localhost"]
+    srv_crt, srv_key = pki.issue_cert(ca_crt, ca_key, host, dns, ips + ["127.0.0.1"])
+    write_secret_file(data / "pki" / "ca.crt", ca_crt)
+    write_secret_file(data / "pki" / "ca.key.enc", pki.encrypt_key_pem(ca_key, passphrase))
+    write_secret_file(data / "pki" / "server.crt", srv_crt + ca_crt)
+    write_secret_file(data / "pki" / "server.key.enc", pki.encrypt_key_pem(srv_key, passphrase))
+    del ca_key, srv_key
+    write_secret_file(data / "plan.json", json.dumps(plan, indent=2, ensure_ascii=False).encode())
+
+    install_pw = pki.gen_install_password()
+    admin_pw, viewer_pw = pki.gen_password(20), pki.gen_password(20)
+    admin_user = a.admin_user or pki.gen_username("admin")
+    viewer_user = pki.gen_username("viewer")
+    salt = vault.new_salt()
+    key = vault.derive_key(passphrase, salt)
+    db = DB(data / "state.db", key=key)
+    os.chmod(data / "state.db", 0o600)
+    for k, v in (("vault_salt", salt.hex()), ("vault_check", vault.make_check(key).hex()),
+                 ("install_token_hash", pki.hash_secret(install_pw)),
+                 ("install_token_expires", time.time() + a.token_ttl_hours * 3600),
+                 ("admin_username", admin_user), ("viewer_username", viewer_user),
+                 ("admin_password_hash", pki.hash_secret(admin_pw)), ("viewer_password_hash", pki.hash_secret(viewer_pw)),
+                 ("ca_fingerprint", pki.cert_fingerprint(ca_crt))):
+        db.meta_set(k, v)
+    summary = restore.import_into(db, files, plan)
+    design = json.loads(files.get("design.json", b"{}")) or None
+    if not design:
+        design = wizard.from_plan(plan, plan.get("tier") or plan.get("preset") or "small")
+        design["package"] = plan.get("package", "custom")
+    design["applied_at"] = design.get("applied_at") or time.time()
+    db.meta_set("design", design)
+    db.meta_set("restored_from", {"cluster": old_cluster, "package_file": Path(a.package).name, "at": time.time(),
+                                   "live_versions": live, "facts": summary["facts_source"]})
+    db.event("info", f"Bootstrap server restored from a handover package: {summary['nodes']} machines, "
+                     f"{summary['secrets']} secrets, facts {summary['facts_source']}"
+                     + (f", Wazuh {live['wazuh']} ({how})" if live.get("wazuh") else ""))
+
+    from siem_bootstrap.app import install_commands
+    cmds = install_commands(plan["bootstrap_url"], pki.spki_pin(srv_crt))
+    print("\n" + "=" * 72)
+    print(f"Cluster '{old_cluster}' restored in {data}: {summary['nodes']} installed machines, {summary['secrets']} secrets")
+    print(f"Same cluster CA: {pki.cert_fingerprint(ca_crt)}")
+    if live.get("wazuh"):
+        print(f"Wazuh on the cluster: {live['wazuh']} ({how}); new agents will use this version")
+    print("\nNEXT: add modules in the setup wizard (unlock 'Modules', change the counts, lock, apply), then install")
+    print("the new machines. Run 'install.sh --refresh' on the machines that must learn about them:")
+    print("    siemctl expansion   (after the new machines are installed: which machines to refresh and why)")
+    print(f"\nINSTALL PASSWORD (new, shown only once, expires in {a.token_ttl_hours} hours):")
+    print(f"    {install_pw}")
+    print("\nWEB UI (new accounts, shown only once):")
+    print(f"    {plan['bootstrap_url']}/login")
+    print(f"    Admin (full access): user {admin_user}   password {admin_pw}")
+    print(f"    Viewer (read-only) : user {viewer_user}   password {viewer_pw}")
+    if not os.environ.get("SIEM_IN_DOCKER"):
+        print("\nStart the bootstrap server:  sudo siemctl serve")
+    print("\nCommand to run on each new machine (and with --refresh on existing ones):")
+    print(f"    {cmds['download_then_run']}")
+    print("=" * 72)
+
+
+def cmd_expansion(a: argparse.Namespace) -> None:
+    """Which installed machines must run 'install.sh --refresh' after machines or modules were added."""
+    d = server_api(a, "GET", "/ui/api/expansion")
+    if a.json:
+        print(json.dumps(d, indent=2))
+        return
+    if not d["refresh"]:
+        print("No installed machine needs a refresh.")
+        return
+    print("Run on each machine below:  sudo bash /tmp/siem-install.sh --refresh   (after downloading install.sh)")
+    for r in d["refresh"]:
+        print(f"  {r['hostname']:<20} {r['ip']:<16} {'; '.join(r['why'])}")
 
 
 def cmd_serve(a: argparse.Namespace) -> None:
@@ -614,6 +759,15 @@ def cmd_design(a: argparse.Namespace) -> None:
         for b in s["blocks"]:
             print(f"## {b['title']}\n{b['text']}\n")
         return
+    elif act == "option":
+        body = {}
+        for kv in (a.value or "").split(","):
+            if "=" not in kv:
+                sys.exit("Use KEY=VALUE[,KEY=VALUE]: trusted_cidr, cluster_cidr, admin_cidr, wazuh_version")
+            k, v = kv.split("=", 1)
+            body[k.strip()] = v.strip()
+        print(json.dumps(server_api(a, "POST", "/ui/api/design/options", body), indent=2))
+        return
     elif act == "accept-spof":
         d = server_api(a, "POST", "/ui/api/design/spof", {"accept": [x for x in (a.value or "").split(",") if x]})
     elif act in ("lock", "unlock"):
@@ -740,7 +894,29 @@ def main() -> None:
     p.add_argument("--token-ttl-hours", type=int, default=72, help="the install password expires after this many hours")
     p.add_argument("--passphrase-file", help="read the vault passphrase from a file (instead of asking)")
     p.add_argument("--admin-user", help="admin username (random by default)")
+    p.add_argument("--trusted-cidr", help="log-source network (agents, syslog, decoys), e.g. 10.0.0.0/8")
+    p.add_argument("--cluster-cidr", help="network of the SIEM's own machines: cluster ports only accept it")
+    p.add_argument("--admin-cidr", help="administrators' network: web UIs, admin APIs and SSH")
     p.set_defaults(fn=cmd_init)
+    p = sub.add_parser("restore", help="new bootstrap server for an installed cluster, from its handover package "
+                                        "(to add modules months later)")
+    p.add_argument("--package", required=True, help="the encrypted handover package (.enc) downloaded at decommission")
+    p.add_argument("--package-passphrase-file", help="file holding the package passphrase (instead of asking)")
+    p.add_argument("--url", help="address the nodes use to reach this server (default: the old one)")
+    p.add_argument("--wazuh-version", help="Wazuh version running on the managers now, e.g. 4.14.12 (default: read "
+                                           "from the manager API)")
+    p.add_argument("--no-probe", action="store_true", help="do not contact the managers")
+    p.add_argument("--yes", action="store_true")
+    p.add_argument("--force", action="store_true")
+    p.add_argument("--token-ttl-hours", type=int, default=72)
+    p.add_argument("--passphrase-file", help="vault passphrase of this new server, from a file")
+    p.add_argument("--admin-user")
+    p.set_defaults(fn=cmd_restore)
+    p = sub.add_parser("expansion", help="after adding machines: which installed machines need 'install.sh --refresh'")
+    p.add_argument("--json", action="store_true")
+    p.add_argument("--server", help="bootstrap server URL (default https://127.0.0.1:8443 or $SIEM_SERVER)")
+    p.add_argument("--admin-user", help="admin username (default: read from the data directory or $SIEM_ADMIN_USER)")
+    p.set_defaults(fn=cmd_expansion)
     p = sub.add_parser("serve")
     p.add_argument("--host", default="0.0.0.0")
     p.add_argument("--port", type=int)
@@ -801,9 +977,10 @@ def main() -> None:
                                    "  siemctl design package full\n  siemctl design apply",
                        formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("action", choices=["show", "tier", "package", "counts", "hosts", "existing", "check", "settings",
-                                      "accept-spof", "lock", "unlock", "apply"])
+                                      "option", "accept-spof", "lock", "unlock", "apply"])
     p.add_argument("value", nargs="?", default="", help="tier name, package, role=count list, component, stage, "
-                   "or for accept-spof a comma separated list of ids (or all)")
+                   "for accept-spof a comma separated list of ids (or all), for option KEY=VALUE pairs "
+                   "(trusted_cidr, cluster_cidr, admin_cidr, wazuh_version)")
     p.add_argument("--remove", action="store_true", help="with 'existing': install the component instead")
     p.add_argument("--json", action="store_true")
     p.add_argument("--yes", action="store_true", help="answer yes to the confirmation")

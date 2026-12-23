@@ -2,6 +2,8 @@
 # Prometheus + Grafana monitor the SIEM itself (CPU, RAM, disk of every node through node_exporter).
 # shellcheck disable=SC2034
 STEPS=(packages prometheus grafana sso)
+# Re-run by install.sh --refresh when machines or modules are added to the cluster later
+REFRESH_STEPS=(prometheus)
 
 s_packages() {
   apt_install prometheus apt-transport-https
@@ -80,6 +82,12 @@ groups:
         labels: {severity: critical}
         annotations:
           summary: "Node exporter unreachable on {{ \$labels.hostname }}"
+      - alert: CertExpiringSoon
+        expr: (siem_cert_expiry_timestamp_seconds - time()) < 30 * 86400
+        for: 1h
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ \$labels.file }} on {{ \$labels.hostname }} expires in less than 30 days: run install.sh --renew-cert there"
 YAML
   promtool check rules /etc/prometheus/rules/siem.yml
   chown -R prometheus:prometheus /etc/prometheus/targets /etc/prometheus/rules

@@ -1,6 +1,8 @@
 """Role catalogue, plan presets and data paths."""
 from __future__ import annotations
 
+from typing import Optional
+
 import os
 from pathlib import Path
 
@@ -179,6 +181,54 @@ for _r in ROLES:
 ROLE_BY_ID = {r["id"]: r for r in ROLES}
 WAZUH_ROLES = ["wazuh-indexer", "wazuh-server", "wazuh-dashboard"]
 
+# Who may reach each port. One source of truth for UFW (hardening role), the optional nftables firewall and the
+# exposure check. "local" ports listen on 127.0.0.1 only and are never opened. "cluster" ports are used only by
+# the SIEM's own machines (option cluster_cidr, else trusted_cidr). "intake" ports receive logs, agents or decoy
+# traffic from the log-source network (trusted_cidr). Every other port is "admin" (web UIs, admin APIs): option
+# admin_cidr, else trusted_cidr.
+LOCAL_PORTS = {9090, 9000, 8001}
+CLUSTER_PORTS = {9200, 9300, 1516, 55000, 9092, 9093, 8200, 8201, 9333, 19333, 8380, 18380, 8388, 18388, 8333,
+                 9598, 9100, 5001}
+INTAKE_PORTS = {514, 1514, 1515, 6514, 5514, 8088}
+# Roles whose own ports all face the log sources or the users they protect (decoys, DNS, client frontends)
+ROLE_INTAKE: dict[str, Optional[set]] = {"opencanary": None, "canarytokens": None, "dns-rpz": None,
+                                         "gophish": {8091}, "velociraptor": {8000}, "mail-security": None}
+# Roles that cannot be added to a cluster restored from a handover package: they join a running cluster with its
+# own certificates, quorum or replication, which needs the procedure of each project (see docs/user-guide.md).
+EXPANSION_LOCKED = {"wazuh-indexer", "wazuh-server", "wazuh-dashboard", "kafka", "object-store", "openbao"}
+
+
+def port_classes(roles: list[str], opts: dict) -> dict[str, list[int]]:
+    """Ports a machine with these roles opens, by who may reach them."""
+    cls: dict[str, set] = {"cluster": set(), "intake": set(), "admin": set()}
+    for r in roles:
+        for p in ROLE_BY_ID[r]["ports"]:
+            if p in LOCAL_PORTS:
+                continue
+            if p == 514 and r == "wazuh-server" and not manager_syslog_needed(opts):
+                continue
+            ri = ROLE_INTAKE.get(r, set())
+            if p in CLUSTER_PORTS:
+                cls["cluster"].add(p)
+            elif p in INTAKE_PORTS or ri is None or (ri and p in ri):
+                cls["intake"].add(p)
+            else:
+                cls["admin"].add(p)
+    cls["cluster"].add(9100)   # node_exporter on every machine, scraped by Prometheus
+    return {k: sorted(v) for k, v in cls.items()}
+
+
+def manager_syslog_needed(opts: dict) -> bool:
+    """The manager listens on 514/tcp only when logs reach it straight from forwarders or devices: no queue, or
+    log_path direct. On the queue path every line arrives through the local spool, so 514 stays closed."""
+    roles = opts.get("_plan_roles", {})
+    queue = bool(roles.get("kafka")) or bool(opts.get("_external_kafka"))
+    if opts.get("log_path") == "direct":
+        return True
+    if not roles.get("log-pipeline"):
+        return True     # Falcosidekick and devices then send straight to the manager
+    return not queue
+
 # Machines per role following the deployment plan (small/medium scale).
 # Several roles can share a machine as long as their ports do not clash.
 PRESETS: dict[str, dict[str, int]] = {
@@ -214,8 +264,17 @@ DEFAULT_OPTIONS = {
     "agent_on_all_nodes": True,
     # The bootstrap server tries TCP connections to each node's main ports when verifying
     "bootstrap_port_checks": True,
-    # IP range allowed to send syslog to the Wazuh manager (port 514/tcp)
+    # Log-source network: agents, syslog, HTTP logs and decoy traffic come from here (intake ports)
     "trusted_cidr": "10.0.0.0/8",
+    # Network of the SIEM's own machines: cluster ports (indexer, Kafka, OpenBao, S3, metrics) only accept it.
+    # Empty = trusted_cidr. Set it, so a log source cannot reach the indexer or Kafka directly.
+    "cluster_cidr": "",
+    # Admin network: web UIs and admin APIs; with it set, SSH is also limited to it, the cluster and the
+    # sessions open during the install. Empty = trusted_cidr for the web UIs and SSH from anywhere.
+    "admin_cidr": "",
+    # Versions found on the running cluster (filled by 'siemctl restore', or set by hand): new machines added
+    # later match them, so a Wazuh agent is never newer than the managers. Example: {"wazuh": "4.14.12"}
+    "live_versions": {},
     # Internal NTP servers; empty means the chrony defaults
     "ntp_servers": [],
     # Skip the Wazuh installer minimum hardware checks (labs only)

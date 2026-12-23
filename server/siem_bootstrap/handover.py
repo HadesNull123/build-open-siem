@@ -25,6 +25,8 @@ README = """SIEM CLUSTER HANDOVER PACKAGE
 =============================
 inventory.json      Machines, roles, node names, ports (no secrets).
 state.json          State and health check results at export time.
+kv.json, design.json  Discovery facts (addresses, no secrets) and the wizard state: 'siemctl restore' reads them
+                    to start a new bootstrap server for this cluster when you add modules later.
 events.log          The full install event log (secrets redacted).
 topology.svg/.json  Map of the installed cluster and its data flows.
 deployment-report.* Report of the installation (no secrets).
@@ -59,6 +61,24 @@ def openssl_enc(data: bytes, passphrase: str, iterations: int = 600000) -> bytes
     return b"Salted__" + salt + enc.update(padder.update(data) + padder.finalize()) + enc.finalize()
 
 
+def openssl_dec(blob: bytes, passphrase: str, iterations: int = 600000) -> bytes:
+    """Decrypts what openssl_enc (or 'openssl enc -aes-256-cbc -pbkdf2 -iter 600000') produced."""
+    from cryptography.hazmat.primitives import hashes, padding
+    from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+    from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
+    if blob[:8] != b"Salted__" or len(blob) < 32:
+        raise ValueError("not an encrypted handover package")
+    salt = blob[8:16]
+    km = PBKDF2HMAC(hashes.SHA256(), 48, salt, iterations).derive(passphrase.encode())
+    dec = Cipher(algorithms.AES(km[:32]), modes.CBC(km[32:])).decryptor()
+    padded = dec.update(blob[16:]) + dec.finalize()
+    unpad = padding.PKCS7(128).unpadder()
+    try:
+        return unpad.update(padded) + unpad.finalize()
+    except ValueError:
+        raise ValueError("wrong passphrase for this handover package") from None
+
+
 def build_package(app, data_dir: Path, ca_key_pem: Optional[bytes], passphrase: str) -> bytes:
     """Encrypted tar.gz with everything needed to run the cluster without the bootstrap server."""
     from . import report, topology
@@ -77,6 +97,9 @@ def build_package(app, data_dir: Path, ca_key_pem: Optional[bytes], passphrase: 
         add(tar, f"{root}/inventory.json", json.dumps(inv, indent=2).encode())
         add(tar, f"{root}/state.json", json.dumps(st, indent=2, default=str).encode())
         add(tar, f"{root}/plan.json", (data_dir / "plan.json").read_bytes())
+        kv = [dict(r) for r in db.q("SELECT key, value, node_id, updated_at FROM kv ORDER BY key")]
+        add(tar, f"{root}/kv.json", json.dumps(kv, indent=2).encode())
+        add(tar, f"{root}/design.json", json.dumps(db.meta_get("design") or {}, indent=2).encode())
         lines = []
         for e in db.q("SELECT e.*, n.hostname FROM events e LEFT JOIN nodes n ON n.id=e.node_id ORDER BY e.id"):
             ts = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(e["ts"]))

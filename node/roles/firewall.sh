@@ -10,6 +10,8 @@
 # Survives reboots (siem-firewall.service). Turn it off: siem-firewall-off
 # shellcheck disable=SC2034
 STEPS=(nftables rules service)
+# Re-run by install.sh --refresh when machines or modules are added to the cluster later
+REFRESH_STEPS=(rules)
 FW_DIR=/etc/siem-firewall
 FW_FILE="$FW_DIR/siem.nft"
 
@@ -31,8 +33,9 @@ cl = json.loads(sys.argv[3])
 ssh_ports = sorted({int(p) for p in sys.argv[4].split(",") if p.isdigit()} or {22})
 fw = node.get("firewall") or {}
 opts = node.get("options", {})
-admin = fw.get("admin_cidr") or ""
+admin = fw.get("admin_cidr") or opts.get("admin_cidr") or ""
 trusted = opts.get("trusted_cidr") or "10.0.0.0/8"
+cluster_net = opts.get("cluster_cidr") or ""
 
 def ipv4(x):
     try:
@@ -44,6 +47,9 @@ cluster = {n["ip"] for n in cl.get("nodes", []) if ipv4(n.get("ip", ""))}
 cluster.add(node.get("my_ip", ""))
 if ipv4(boot):
     cluster.add(boot)
+# With cluster_cidr set, machines added to the cluster later are allowed without touching this machine again
+if ipv4(cluster_net):
+    cluster.add(ipv4(cluster_net))
 cluster = sorted(x for x in cluster if x)
 # keep the SSH sessions that are open right now, whatever their source
 cur = set()
@@ -57,19 +63,26 @@ for line in sys.argv[5].splitlines():
         cur.add(pa)
 
 roles = node.get("roles", {})
-INTAKE = {514, 1514, 1515, 6514, 5514, 8088}
-CLUSTER = {9200, 9300, 1516, 55000, 9092, 9093, 8200, 8201, 9333, 19333, 8380, 18380, 8388, 18388, 8333, 9598, 9100, 8001}
-ROLE_INTAKE = {"opencanary": None, "canarytokens": None, "dns-rpz": None, "gophish": {8091}, "velociraptor": {8000},
-               "mail-security": None}
-cls = {"cluster": set(CLUSTER & set(node.get("open_ports", []))) | {9100}, "intake": set(), "admin": set()}
-for p in node.get("open_ports", []):
-    if p in CLUSTER:
-        continue
-    by_role = [r for r in roles if r in ROLE_INTAKE and (ROLE_INTAKE[r] is None or p in ROLE_INTAKE[r])]
-    if p in INTAKE or by_role:
-        cls["intake"].add(p)
-    else:
-        cls["admin"].add(p)
+# Port classes come from the bootstrap server (one source of truth with UFW); older node.json files lack them
+pc = node.get("port_classes")
+if pc:
+    cls = {k: set(pc.get(k, [])) for k in ("cluster", "intake", "admin")}
+else:
+    INTAKE = {514, 1514, 1515, 6514, 5514, 8088}
+    CLUSTER = {9200, 9300, 1516, 55000, 9092, 9093, 8200, 8201, 9333, 19333, 8380, 18380, 8388, 18388, 8333, 9598, 9100,
+               8001, 5001}
+    ROLE_INTAKE = {"opencanary": None, "canarytokens": None, "dns-rpz": None, "gophish": {8091}, "velociraptor": {8000},
+                   "mail-security": None}
+    cls = {"cluster": set(CLUSTER & set(node.get("open_ports", []))), "intake": set(), "admin": set()}
+    for p in node.get("open_ports", []):
+        if p in CLUSTER:
+            continue
+        by_role = [r for r in roles if r in ROLE_INTAKE and (ROLE_INTAKE[r] is None or p in ROLE_INTAKE[r])]
+        if p in INTAKE or by_role:
+            cls["intake"].add(p)
+        else:
+            cls["admin"].add(p)
+cls["cluster"].add(9100)
 udp_intake = sorted(p for p in (53, 514, 5514) if p in cls["intake"] or (p == 53 and "dns-rpz" in roles))
 
 def elems(xs):

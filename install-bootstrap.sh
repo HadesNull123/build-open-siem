@@ -18,10 +18,16 @@
 #   --no-wizard        apply the preset and package at once instead of finishing the plan in the setup wizard
 #   --plan FILE        your own cluster plan (plan.json) instead of --preset
 #   --admin-user U     choose the admin username (random by default)
+#   --trusted-cidr N   log-source network: agents, syslog, decoys (default 10.0.0.0/8)
+#   --cluster-cidr N   network of the SIEM's own machines: cluster ports (indexer, Kafka...) only accept it
+#   --admin-cidr N     administrators' network: web UIs, admin APIs and SSH
 #   --test-mode        enable the selftest role to try the install flow
 #   --src DIR          source directory (default: the directory of this script, or a clone of --repo)
 #   --repo URL --ref R where to get the source when the script runs on its own (curl | bash)
 #   --reinit           delete the existing data and initialise again from scratch
+#   --restore FILE     start a bootstrap server for a cluster installed earlier, from its handover package (to add
+#                      modules months later); asks for the package passphrase. --wazuh-version X.Y.Z if the
+#                      managers' API cannot be reached from here
 #   --unlock           only unlock the running container (after a reboot)
 #   --uninstall        stop the container, delete the data volume and the image (after the handover export)
 #   --no-harden        skip the baseline hardening of this machine (on by default; asked [Y/n] when interactive)
@@ -29,7 +35,7 @@
 set -Eeuo pipefail
 umask 077
 
-PORT=8443 URL="" NAME="siem" PRESET="small" PACKAGE="minimal" WIZARD=1 PLAN="" ADMIN_USER="" TEST_MODE=0 REINIT=0 ACTION=install HARDEN=ask
+PORT=8443 URL="" NAME="siem" PRESET="small" PACKAGE="minimal" WIZARD=1 PLAN="" ADMIN_USER="" TEST_MODE=0 REINIT=0 ACTION=install HARDEN=ask RESTORE="" WAZUH_VERSION="" NETS=()
 SRC="" REPO="${SIEM_REPO:-https://github.com/HadesNull123/build-open-siem.git}" REF="${SIEM_REF:-main}"
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -46,6 +52,9 @@ while [[ $# -gt 0 ]]; do
     --repo) REPO="$2"; shift 2 ;;
     --ref) REF="$2"; shift 2 ;;
     --reinit) REINIT=1; shift ;;
+    --restore) RESTORE="$2"; shift 2 ;;
+    --trusted-cidr|--cluster-cidr|--admin-cidr) NETS+=("$1" "$2"); shift 2 ;;
+    --wazuh-version) WAZUH_VERSION="$2"; shift 2 ;;
     --unlock) ACTION=unlock; shift ;;
     --uninstall) ACTION=uninstall; shift ;;
     --harden) HARDEN=yes; shift ;;
@@ -62,6 +71,7 @@ die() { printf '\033[1;31mError:\033[0m %s\n' "$*" >&2; exit 1; }
 [[ "$PACKAGE" =~ ^(minimal|full|custom)$ ]] || die "--package must be minimal, full or custom"
 [[ "$PORT" =~ ^[0-9]+$ ]] || die "--port must be a number"
 if [[ -n "$PLAN" ]]; then [[ -r "$PLAN" ]] || die "Cannot read $PLAN"; PLAN="$(realpath "$PLAN")"; fi
+if [[ -n "$RESTORE" ]]; then [[ -r "$RESTORE" ]] || die "Cannot read $RESTORE"; RESTORE="$(realpath "$RESTORE")"; fi
 
 # ------------------------------------------------------------------ Docker
 install_docker() {
@@ -186,10 +196,30 @@ else
 fi
 [[ -n "$ADMIN_USER" ]] && init_args+=(--admin-user "$ADMIN_USER")
 [[ "$TEST_MODE" == 1 ]] && init_args+=(--test-mode)
+init_args+=("${NETS[@]}")
+RESTORE_DIR=""
+if [[ -n "$RESTORE" ]]; then
+  # The package and its passphrase reach the container (user siem, uid 10001) through a private folder that is
+  # deleted right after
+  [[ -r /dev/tty ]] || die "--restore asks for the package passphrase: run it in a terminal"
+  read -r -s -p "Passphrase of the handover package: " pkgpw </dev/tty; echo
+  RESTORE_DIR="$(mktemp -d)"; chmod 700 "$RESTORE_DIR"
+  trap 'rm -rf "$RESTORE_DIR"' EXIT
+  cp "$RESTORE" "$RESTORE_DIR/handover.enc"
+  (umask 077; printf '%s' "$pkgpw" >"$RESTORE_DIR/pkgpass"); unset pkgpw
+  chown -R 10001:10001 "$RESTORE_DIR"
+  init_args=(restore --yes --url "$URL" --package /run/restore/handover.enc --package-passphrase-file /run/restore/pkgpass
+             --passphrase-file -)
+  [[ -n "$WAZUH_VERSION" ]] && init_args+=(--wazuh-version "$WAZUH_VERSION")
+  [[ -n "$ADMIN_USER" ]] && init_args+=(--admin-user "$ADMIN_USER")
+  run_args=(--rm -T -v "$RESTORE_DIR:/run/restore:ro")
+fi
 
-say "Initialising cluster '$NAME' (${PLAN:-$PRESET}) at $URL"
+if [[ -n "$RESTORE" ]]; then say "Restoring the cluster from $(basename "$RESTORE") at $URL"
+else say "Initialising cluster '$NAME' (${PLAN:-$PRESET}) at $URL"; fi
 # --rm: the init container is deleted right away together with its log, so the printed passwords do not stay in Docker's logs.
 printf '%s' "$PASS" | dc run "${run_args[@]}" bootstrap "${init_args[@]}"
+[[ -n "$RESTORE_DIR" ]] && rm -rf "$RESTORE_DIR"
 
 say "Starting the container and unlocking it"
 dc up -d bootstrap

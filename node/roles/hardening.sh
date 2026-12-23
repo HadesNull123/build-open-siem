@@ -10,6 +10,8 @@
 # (ip_forward, blocking FORWARD, blacklisting overlay/br_netfilter) and CIS Docker Benchmark items are applied instead.
 # shellcheck disable=SC2034
 STEPS=(lynis_before backup kernel_modules sysctl ssh auditd updates fail2ban apparmor services accounts firewall docker_daemon)
+# Re-run by install.sh --refresh when machines or modules are added to the cluster later
+REFRESH_STEPS=(firewall)
 
 HB="$SIEM_STATE/hardening"
 MANIFEST="$HB/manifest.tsv"      # type<TAB>path (backup|created)
@@ -329,45 +331,101 @@ s_accounts() {
   control "5.4.1, 5.4.2, 7.1" applied "password expiry 365 days, umask 027 for login shells, account file permissions"
 }
 
+# ufw_plan: the UFW and DOCKER-USER rules for this machine, one per line, from the port classes the bootstrap
+# server gave (cluster / intake / admin; loopback-only ports are never opened):
+#   ssh PORT SOURCE | allow PORT/PROTO SOURCE COMMENT | docker PORT SOURCE
+ufw_plan() {
+  python3 - "$SIEM_ETC/node.json" "$BOOT_URL" "$(ssh_port)" \
+    "$(ss -Htn state established 2>/dev/null | awk '{print $4" "$5}')" <<'PY'
+import ipaddress, json, sys
+from urllib.parse import urlparse
+node = json.load(open(sys.argv[1]))
+opts = node.get("options", {})
+sp = sys.argv[3] or "22"
+
+def net(x):
+    try:
+        n = ipaddress.ip_network(str(x).strip(), strict=False)
+        return str(n) if n.version == 4 else ""
+    except ValueError:
+        return ""
+
+trusted = net(opts.get("trusted_cidr")) or "10.0.0.0/8"
+cluster = net(opts.get("cluster_cidr")) or trusted
+admin = net(opts.get("admin_cidr")) or net((node.get("firewall") or {}).get("admin_cidr")) or ""
+pc = node.get("port_classes") or {"cluster": [9100], "intake": [], "admin": node.get("open_ports", [])}
+srcs = {"cluster": cluster, "intake": trusted, "admin": admin or trusted}
+if admin:
+    # SSH only from the admin network, the cluster, the bootstrap server and the sessions open right now
+    keep = {admin, cluster}
+    boot = urlparse(sys.argv[2]).hostname or ""
+    if net(boot):
+        keep.add(net(boot))
+    for line in sys.argv[4].splitlines():
+        try:
+            local, peer = line.split()
+        except ValueError:
+            continue
+        if local.rsplit(":", 1)[-1] == sp and net(peer.rsplit(":", 1)[0].strip("[]")):
+            keep.add(net(peer.rsplit(":", 1)[0].strip("[]")))
+    for s in sorted(keep):
+        print(f"ssh {sp} {s}")
+else:
+    print(f"ssh {sp} any")
+for cls in ("cluster", "intake", "admin"):
+    for port in pc.get(cls, []):
+        print(f"allow {port}/tcp {srcs[cls]} siem-{cls}")
+        print(f"docker {port} {srcs[cls]}")
+        if cls == "intake" and port in (53, 514, 5514):
+            print(f"allow {port}/udp {srcs[cls]} siem-{cls}")
+PY
+}
+
 s_firewall() {
   apt_install ufw
   keep /etc/default/ufw /etc/ufw/after.rules /etc/ufw/user.rules /etc/ufw/user6.rules
-  local cidr sp p
-  cidr="$(plan_opt trusted_cidr)"; sp="$(ssh_port)"; sp="${sp:-22}"
+  local kind a b c d plan
+  plan="$(ufw_plan)" || die "Could not build the firewall rules"
+  echo "$plan"
   ufw --force reset >/dev/null 2>&1 || true
   ufw default deny incoming
   ufw default allow outgoing
-  ufw allow "$sp/tcp" comment "SSH (kept open to avoid lock-out)"
-  ufw allow from "$cidr" to any port 9100 proto tcp comment "node_exporter"
-  for p in $(json_get "$SIEM_ETC/node.json" "' '.join(str(x) for x in d.get('open_ports',[]))"); do
-    ufw allow from "$cidr" to any port "$p" proto tcp comment "siem role"
-  done
-  if json_get "$SIEM_ETC/node.json" "'wazuh-server' in d['roles']" | grep -q True; then
-    ufw allow from "$cidr" to any port 514 proto udp comment "syslog udp"
-  fi
+  while read -r kind a b c d; do
+    case "$kind" in
+      ssh) if [[ "$b" == any ]]; then ufw allow "$a/tcp" comment "SSH (kept open to avoid lock-out)"
+           else ufw allow from "$b" to any port "$a" proto tcp comment "SSH"; fi ;;
+      allow) ufw allow from "$b" to any port "${a%/*}" proto "${a#*/}" comment "$c" ;;
+    esac
+  done <<<"$plan"
   if docker_mode; then
     sed -i 's/^DEFAULT_FORWARD_POLICY=.*/DEFAULT_FORWARD_POLICY="DROP"/' /etc/default/ufw
-    # Ports published by Docker bypass UFW: block new connections from outside the trusted range in the DOCKER-USER chain
-    if ! grep -q 'siem-installer DOCKER-USER' /etc/ufw/after.rules; then
-      local ext; ext="$(ip -4 route show default | awk '{print $5; exit}')"
-      cat >>/etc/ufw/after.rules <<EOF
-# siem-installer DOCKER-USER: container ports only accept connections from $cidr
-*filter
-:DOCKER-USER - [0:0]
--A DOCKER-USER -m conntrack --ctstate RELATED,ESTABLISHED -j RETURN
--A DOCKER-USER -i $ext -s $cidr -j RETURN
--A DOCKER-USER -i $ext -m conntrack --ctstate NEW -j DROP
--A DOCKER-USER -j RETURN
-COMMIT
-EOF
-    fi
-    control "4.x + Docker 5.x" applied "Docker publishes ports around UFW, so DOCKER-USER also filters by the trusted range"
+    # Ports published by Docker bypass UFW: in DOCKER-USER, a new connection from outside reaches a published
+    # port only from the network of that port's class (matched on the original destination port). The block is
+    # rewritten on every run, so a re-run or an upgrade never leaves stale rules.
+    local ext; ext="$(ip -4 route show default | awk '{print $5; exit}')"
+    sed -i '/^# siem-installer DOCKER-USER BEGIN/,/^# siem-installer DOCKER-USER END/d' /etc/ufw/after.rules
+    sed -i '/^# siem-installer DOCKER-USER: container ports/,/^COMMIT$/d' /etc/ufw/after.rules   # block of 0.2.x
+    {
+      echo "# siem-installer DOCKER-USER BEGIN"
+      echo "*filter"
+      echo ":DOCKER-USER - [0:0]"
+      echo "-A DOCKER-USER -m conntrack --ctstate RELATED,ESTABLISHED -j RETURN"
+      while read -r kind a b c d; do
+        [[ "$kind" == docker ]] && echo "-A DOCKER-USER -i $ext -p tcp -m conntrack --ctorigdstport $a -s $b -j RETURN"
+      done <<<"$plan"
+      echo "-A DOCKER-USER -i $ext -m conntrack --ctstate NEW -j DROP"
+      echo "-A DOCKER-USER -j RETURN"
+      echo "COMMIT"
+      echo "# siem-installer DOCKER-USER END"
+    } >>/etc/ufw/after.rules
+    control "4.x + Docker 5.x" applied "Docker publishes ports around UFW, so DOCKER-USER filters them by port class too"
   fi
+  local summary; summary="$(grep -c '^allow' <<<"$plan") port rules, SSH from $(awk '$1=="ssh"{print $3}' <<<"$plan" | paste -sd, )"
   if can_kernel; then
     ufw --force enable
-    control "4.1, 4.2" applied "UFW: deny all inbound, allow SSH $sp, allow role ports from $cidr"
+    control "4.1, 4.2" applied "UFW: deny all inbound; cluster ports from the cluster network, log intake from the log sources, web UIs from the admin network ($summary)"
   else
-    control "4.1, 4.2" warn "UFW rules prepared but not enabled in a test container (the host's iptables stay untouched)"
+    control "4.1, 4.2" warn "UFW rules prepared but not enabled in a test container (the host's iptables stay untouched): $summary"
   fi
 }
 

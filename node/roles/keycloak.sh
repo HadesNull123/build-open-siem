@@ -2,6 +2,8 @@
 # Keycloak (SSO + MFA) with docker compose and PostgreSQL. HTTPS on 8443 with a certificate from the cluster CA.
 # shellcheck disable=SC2034
 STEPS=(docker files start realm)
+# Re-run by install.sh --refresh when machines or modules are added to the cluster later
+REFRESH_STEPS=(realm)
 D=/opt/siem/keycloak
 
 s_docker() { install_docker; }

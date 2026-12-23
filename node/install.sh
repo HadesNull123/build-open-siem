@@ -13,6 +13,11 @@
 #   --hostname NAME  machine name (default: hostname -s)
 #   --yes            do not ask for confirmation
 #   --force          re-run steps that are already done
+#   --renew-cert     new node certificate from the cluster CA (they last 825 days), then every step again so each
+#                    service picks it up (implies --refresh and --force)
+#   --refresh        on a machine that is already installed: register again with the install password, re-run
+#                    the steps that depend on the other machines (new machines and modules added later), then
+#                    the health checks; keeps the roles and options chosen at install
 #   --no-wait        exit once the roles are installed, without waiting for the whole cluster
 #   --verbose        show the full output of every step
 #   --skip-os-check  allow an untested operating system
@@ -57,7 +62,7 @@ EXPORT_SOURCES="__EXPORT_SOURCES__"
 [[ "$EXPORT_DEPLOY_MODE" == "__EXPORT_""DEPLOY_MODE__" ]] && EXPORT_DEPLOY_MODE=auto
 
 ROLES_ARG="" YES=0 LIST=0 NO_WAIT=0 SKIP_OS=0 MY_IP="" MY_HOST=""
-SIEM_FORCE=0 SIEM_VERBOSE=0
+SIEM_FORCE=0 SIEM_VERBOSE=0 SIEM_REFRESH=0 RENEW_CERT=0
 FIREWALL="$EXPORT_FIREWALL" ADMIN_CIDR="$EXPORT_ADMIN_CIDR"
 HARDEN="$EXPORT_HARDEN" CIS_LEVEL="$EXPORT_CIS_LEVEL" SSH_KEY_ONLY=0 DEPLOY_MODE="$EXPORT_DEPLOY_MODE"
 SHIP_LOGS="$EXPORT_SHIP_LOGS" FORWARDER="$EXPORT_FORWARDER" VERSIONS="$EXPORT_VERSIONS" SOURCES="$EXPORT_SOURCES"
@@ -69,6 +74,8 @@ while (($#)); do
     --hostname) MY_HOST="$2"; shift ;;
     --yes|-y) YES=1 ;;
     --force) SIEM_FORCE=1 ;;
+    --refresh) SIEM_REFRESH=1 ;;
+    --renew-cert) SIEM_REFRESH=1; SIEM_FORCE=1; RENEW_CERT=1 ;;
     --no-wait) NO_WAIT=1 ;;
     --verbose|-v) SIEM_VERBOSE=1 ;;
     --skip-os-check) SKIP_OS=1 ;;
@@ -89,7 +96,7 @@ while (($#)); do
   esac
   shift
 done
-export SIEM_FORCE SIEM_VERBOSE
+export SIEM_FORCE SIEM_VERBOSE SIEM_REFRESH
 
 SIEM_PREFIX="${SIEM_PREFIX:-}"
 SIEM_ETC="${SIEM_PREFIX}/etc/siem-installer"
@@ -180,6 +187,37 @@ fi
 if [[ -z "$MY_IP" ]]; then
   MY_IP="$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="src"){print $(i+1); exit}}')"
   [[ -n "$MY_IP" ]] || MY_IP="$(hostname -I | awk '{print $1}')"
+fi
+
+if [[ "$SIEM_REFRESH" == 1 ]]; then
+  # Same roles and options as at install, taken from the machine's own record
+  [[ -f "$SIEM_ETC/node.json" ]] || fail "--refresh is for a machine that is already installed ($SIEM_ETC/node.json is missing)"
+  eval "$(python3 - "$SIEM_ETC/node.json" <<'PY'
+import json, shlex, sys
+d = json.load(open(sys.argv[1]))
+auto = {"common", "hardening", "hardening-post", "firewall", "log-shipper", "velociraptor-client", "wazuh-agent"}
+roles = [r for r in d.get("order", []) if r not in auto] or [r for r in d.get("order", []) if r == "wazuh-agent"]
+h = d.get("hardening") or {}; fw = d.get("firewall") or {}; ls = d.get("log_shipping") or {}
+out = {"ROLES_ARG": ",".join(roles), "HARDEN": "yes" if h.get("enabled") else "no", "CIS_LEVEL": str(h.get("level", 1)),
+       "FIREWALL": "yes" if fw.get("enabled") else "no", "ADMIN_CIDR": fw.get("admin_cidr", ""),
+       "DEPLOY_MODE": d.get("deploy_mode", "auto"), "VERSIONS": d.get("versions", "pinned"),
+       "SHIP_LOGS": "yes" if ls.get("enabled", True) else "no", "FORWARDER": ls.get("via", "auto") or "auto",
+       "MY_IP": d.get("my_ip", ""), "MY_HOST": d.get("my_host", "") or ""}
+if out["FORWARDER"] == "none":
+    out["FORWARDER"] = "auto"
+for k, v in out.items():
+    print(f"{k}={shlex.quote(str(v))}")
+PY
+)"
+  [[ -n "$ROLES_ARG" ]] || fail "No role recorded in $SIEM_ETC/node.json"
+  if [[ "$RENEW_CERT" == 1 && -s "$SIEM_ETC/tls/node.crt" ]]; then
+    bk="$SIEM_ETC/tls/old-$(date +%Y%m%d%H%M%S)"
+    mkdir -p "$bk"; chmod 700 "$bk"
+    mv "$SIEM_ETC/tls/node.crt" "$SIEM_ETC/tls/node.key" "$bk/" 2>/dev/null || true
+    msg "Old node certificate moved to $bk; a new one is issued now"
+  fi
+  YES=1; NODE_TOKEN=""
+  msg "Refresh of $MY_HOST: roles $ROLES_ARG"
 fi
 
 if [[ -z "$NODE_TOKEN" || -n "$ROLES_ARG" || "$LIST" == 1 ]]; then
@@ -338,6 +376,17 @@ if [[ "$VERSIONS" == latest ]]; then
   publish_fact versions "latest stable (untested): ${_LATEST_SUMMARY}"
 else
   publish_fact versions "pinned (tested): Kafka $KAFKA_VERSION, Wazuh $WAZUH_MAJOR, OpenBao $OPENBAO_VERSION, Keycloak ${KEYCLOAK_IMAGE##*:}, Velociraptor $VELOCIRAPTOR_VERSION"
+fi
+# Versions found on the running cluster (a cluster extended months later, after its components were upgraded):
+# a new Wazuh agent must never be newer than the managers, so it takes the managers' version.
+LIVE_WAZUH="$(json_get "$SIEM_ETC/node.json" "(d['options'].get('live_versions') or {}).get('wazuh','')")"
+if [[ "$LIVE_WAZUH" =~ ^4\.[0-9]+\.[0-9]+$ ]]; then
+  # shellcheck disable=SC2034  # read by the role scripts sourced later
+  WAZUH_AGENT_VERSION="${LIVE_WAZUH}-1"
+  WAZUH_MAJOR="${LIVE_WAZUH%.*}"
+  note "The cluster's Wazuh managers run $LIVE_WAZUH: Wazuh agents on this machine use that version"
+elif [[ -n "$LIVE_WAZUH" ]]; then
+  die "live_versions.wazuh '$LIVE_WAZUH' is not a Wazuh 4.x version such as 4.14.12 (Wazuh 5 is not supported yet)"
 fi
 
 mapfile -t MY_ROLES < <(json_get "$SIEM_ETC/node.json" "chr(10).join(d['order'])")

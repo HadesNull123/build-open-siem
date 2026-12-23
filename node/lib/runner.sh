@@ -5,6 +5,8 @@
 #   STEPS=(step1 step2 ...)      ordered list of steps
 #   s_step1() { ... }            one function per step (runs with set -e)
 #   role_health() { hc ...; }    the health checks of the role
+#   REFRESH_STEPS=(...)          optional: steps that depend on the other machines of the cluster; install.sh
+#                                --refresh runs them again (machines added later, new modules to wire in)
 # A finished step is marked in $SIEM_STATE/<role>/<step>.done so a re-run skips it,
 # unless --force is used or the step checks itself again (s_* functions must be safe to re-run).
 
@@ -19,6 +21,9 @@ run_role() {
     # shellcheck source=/dev/null
     source "$file"
     local total=${#STEPS[@]} i=0 step rc
+    if [[ "${SIEM_REFRESH:-0}" == 1 ]]; then
+      for step in "${REFRESH_STEPS[@]}"; do rm -f "$SIEM_STATE/$role/$step.done"; done
+    fi
     say "==== Role ${role} ($(role_name "$role")): ${total} steps, log: $log"
     report_state "$role" installing "${STEPS[0]}" 0 "Starting role $role"
     for step in "${STEPS[@]}"; do
