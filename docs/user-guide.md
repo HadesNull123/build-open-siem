@@ -1,5 +1,7 @@
 # Build Open SIEM user guide
 
+**English** | [Tiếng Việt](user-guide_vi.md)
+
 This guide walks through a deployment from the first command to the day the bootstrap server is deleted, then the
 work that comes later: adding agents and log sources, renewing certificates, adding modules months after the
 install, and upgrading the installer. The [README](../README.md) explains the design; this page explains what to do.
