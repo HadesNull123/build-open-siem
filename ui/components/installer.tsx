@@ -110,7 +110,8 @@ function Remote({ opts, initialJobs }: any) {
             <div className="space-y-1"><Label>CIS hardening</Label><Select value={o.harden} onChange={(e) => setO({ ...o, harden: e.target.value })}><option value="yes">On (recommended)</option><option value="no">Off</option></Select></div>
             <div className="space-y-1"><Label>CIS level</Label><Select value={o.cis_level} onChange={(e) => setO({ ...o, cis_level: Number(e.target.value) })}><option value={1}>Level 1</option><option value={2}>Level 2</option></Select></div>
             <div className="space-y-1"><Label>Versions</Label><Select value={o.versions} onChange={(e) => setO({ ...o, versions: e.target.value })}><option value="pinned">Pinned (tested)</option><option value="latest">Latest (untested)</option></Select></div>
-            <div className="space-y-1"><Label>At the same time</Label><Input type="number" min={0} value={o.concurrency} onChange={(e) => setO({ ...o, concurrency: Number(e.target.value) })} placeholder="all" /></div>
+            <div className="space-y-1"><Label>Machines at the same time</Label><Input type="number" min={0} value={o.concurrency || ""} onChange={(e) => setO({ ...o, concurrency: Number(e.target.value) })} placeholder="all at once" />
+              <p className="text-xs text-muted-foreground">Empty or 0 installs every machine at once.</p></div>
             <div className="space-y-1"><Label>Host firewall (nftables)</Label><Select value={o.firewall} onChange={(e) => setO({ ...o, firewall: e.target.value })}><option value="no">Off (default)</option><option value="yes">On: allow-list from the cluster</option></Select></div>
             {o.firewall === "yes" ? <div className="space-y-1 sm:col-span-3"><Label>Admin network allowed to SSH and the web UIs</Label><Input value={o.admin_cidr} onChange={(e) => setO({ ...o, admin_cidr: e.target.value.trim() })} placeholder="10.10.0.0/24" /></div> : null}
           </div>

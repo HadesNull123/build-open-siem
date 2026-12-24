@@ -318,6 +318,11 @@ Từ 0.3.x lên 0.4.0, chỉ cần `--refresh` (không cần `--force`): trên f
 và snapshot sang bộ cân bằng S3 cục bộ. Chạy lần lượt từng indexer một, vì indexer khởi động lại khi địa chỉ S3 của nó
 thay đổi.
 
+Từ 0.4.0 lên 0.4.1, chạy `--refresh` trên mọi máy: trên forwarder, lệnh này cài bản Vector đã kiểm thử (0.63.0) thay cho
+0.64.0, bản làm mất dòng log khi bị dồn tải; trên các máy có module chạy Docker, lệnh này ghi các luật `DOCKER-USER` và cài
+đặt Docker daemon mà 0.4.0 còn thiếu. Velociraptor và Keycloak có bản mới: chạy lại role của chúng bằng `--refresh --force`
+trên máy của chúng.
+
 Bản thân các thành phần (Wazuh, Kafka, OpenBao...) được nâng cấp theo quy trình riêng của chúng, như với bất kỳ bản cài
 nào. Phiên bản cố định của mỗi bản phát hành nằm trong `node/versions.env`.
 

@@ -241,13 +241,85 @@ function HaStage({ d, st, isAdmin, call }: any) {
                 <div className="mt-1 text-xs">Tick to accept it, or unlock an earlier stage to add machines.</div></div>
             </label>))}
           <div className="rounded-md bg-muted/60 p-3 text-xs text-muted-foreground">
-            <Info className="mr-1 inline size-3.5" />No VIP and no load balancer is needed: agents get every manager (failover built in), log sources get every
-            forwarder, and the managers read Kafka themselves. Use static IPs or DNS names for the machines.
+            <Info className="mr-1 inline size-3.5" />Agents know every manager, Linux machines know every forwarder and the managers read Kafka
+            themselves, so these fail over on their own. Syslog devices and analysts use one address: give the forwarders and the
+            dashboards a floating address below.
           </div>
         </CardContent>
       </Card>
-      <Card className="h-fit"><CardHeader><CardTitle className="text-base">Checks</CardTitle></CardHeader><CardContent><Problems st={st} /></CardContent></Card>
+      <div className="space-y-6">
+        <Card className="h-fit"><CardHeader><CardTitle className="text-base">Checks</CardTitle></CardHeader><CardContent><Problems st={st} /></CardContent></Card>
+      </div>
+      <NetworkPanel isAdmin={isAdmin} onSaved={() => call("/ui/api/design", undefined, "GET")} />
     </div>
+  );
+}
+
+const NET_FIELDS: { id: string; label: string; hint: string; group: "net" | "vip" }[] = [
+  { id: "trusted_cidr", label: "Log sources", hint: "10.0.0.0/8", group: "net" },
+  { id: "cluster_cidr", label: "Cluster machines", hint: "10.20.0.0/24", group: "net" },
+  { id: "admin_cidr", label: "Admin network", hint: "10.30.0.0/24", group: "net" },
+  { id: "intake_vip", label: "Forwarders (syslog, HTTP)", hint: "10.20.0.50", group: "vip" },
+  { id: "dashboard_vip", label: "Wazuh dashboards", hint: "10.20.0.51", group: "vip" },
+];
+
+// Network classes of the firewalls and the floating addresses (keepalived) of the forwarders and dashboards
+function NetworkPanel({ isAdmin, onSaved }: { isAdmin: boolean; onSaved: () => void }) {
+  const [v, setV] = React.useState<Record<string, string>>({});
+  const [saved, setSaved] = React.useState<Record<string, string>>({});
+  const [installed, setInstalled] = React.useState(false);
+  const [msg, setMsg] = React.useState<{ ok: boolean; text: string } | null>(null);
+  const [busy, setBusy] = React.useState(false);
+  React.useEffect(() => {
+    api("/ui/api/design/options").then((r: any) => {
+      const x = Object.fromEntries(NET_FIELDS.map((f) => [f.id, r[f.id] || ""]));
+      setV(x); setSaved(x); setInstalled(!!r.machines_installed);
+    }).catch(() => {});
+  }, []);
+  const dirty = NET_FIELDS.some((f) => (v[f.id] || "") !== (saved[f.id] || ""));
+  async function save() {
+    setBusy(true); setMsg(null);
+    const body = Object.fromEntries(NET_FIELDS.filter((f) => (v[f.id] || "") !== (saved[f.id] || "")).map((f) => [f.id, v[f.id] || ""]));
+    try {
+      const r: any = await api("/ui/api/design/options", "POST", body);
+      const x = Object.fromEntries(NET_FIELDS.map((f) => [f.id, r[f.id] || ""]));
+      setV(x); setSaved(x);
+      setMsg({ ok: true, text: installed ? "Saved. Run install.sh --refresh on the machines it concerns to apply it." : "Saved." });
+      onSaved();
+    } catch (e: any) { setMsg({ ok: false, text: e.message }); } finally { setBusy(false); }
+  }
+  const field = (f: (typeof NET_FIELDS)[number]) => (
+    <div key={f.id} className="space-y-1.5">
+      <Label htmlFor={`net-${f.id}`}>{f.label}</Label>
+      <Input id={`net-${f.id}`} value={v[f.id] || ""} placeholder={f.hint} disabled={!isAdmin || busy} inputMode="decimal"
+        onChange={(e) => setV({ ...v, [f.id]: e.target.value.trim() })} className="font-mono" />
+    </div>
+  );
+  return (
+    <Card className="lg:col-span-2">
+      <CardHeader>
+        <CardTitle className="flex items-center gap-2 text-base"><PlugZap className="size-4 text-primary" />Networks and floating addresses</CardTitle>
+        <CardDescription>Each port opens to one network only: cluster ports to the cluster machines, log intake to the log sources, web
+          UIs and SSH to the admin network. A floating address moves to a healthy forwarder or dashboard within seconds (one layer-2
+          network; in a cloud, use its load balancer instead).</CardDescription>
+      </CardHeader>
+      <CardContent className="space-y-5">
+        <div className="space-y-2">
+          <div className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Networks (IPv4 CIDR)</div>
+          <div className="grid gap-4 sm:grid-cols-3">{NET_FIELDS.filter((f) => f.group === "net").map(field)}</div>
+        </div>
+        <div className="space-y-2">
+          <div className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Floating addresses (a free IPv4 address in the machines' network)</div>
+          <div className="grid gap-4 sm:grid-cols-2">{NET_FIELDS.filter((f) => f.group === "vip").map(field)}</div>
+        </div>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className={cn("text-sm", msg ? (msg.ok ? "text-success" : "text-destructive") : "text-muted-foreground")}>
+            {msg ? msg.text : "Leave a field empty to use the default: the log sources network, and no floating address."}
+          </div>
+          {isAdmin ? <Button onClick={save} disabled={!dirty || busy}><Check />Save networks</Button> : null}
+        </div>
+      </CardContent>
+    </Card>
   );
 }
 

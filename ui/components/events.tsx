@@ -22,8 +22,8 @@ export function EventLog({ events, hosts }: { events: Ev[]; hosts: Record<string
       <div className="max-h-[420px] overflow-auto rounded-md border bg-muted/40 font-mono text-xs leading-relaxed">
         {shown.length === 0 ? <div className="p-3 text-muted-foreground">No events yet.</div> : null}
         {shown.map((e) => (
-          <div key={e.id} className="grid grid-cols-[150px_52px_1fr] gap-2 border-b border-border/50 px-3 py-1 last:border-0 max-sm:grid-cols-1 max-sm:gap-0">
-            <span className="text-muted-foreground">{fmtTime(e.ts)}</span>
+          <div key={e.id} className="grid grid-cols-[176px_52px_1fr] gap-2 border-b border-border/50 px-3 py-1 last:border-0 max-sm:grid-cols-1 max-sm:gap-0">
+            <span className="whitespace-nowrap text-muted-foreground">{fmtTime(e.ts)}</span>
             <span className={cn("font-semibold uppercase", LEVEL[e.level])}>{e.level}</span>
             <span className="break-words">
               {e.node_id && hosts[e.node_id] ? <span className="text-primary">{hosts[e.node_id]} </span> : null}

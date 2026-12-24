@@ -33,7 +33,7 @@ from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from . import checks, design as wizard, handover, pki, remote, topology, vault
 from .config import (ALWAYS_IN_BUNDLE, DEFAULT_OPTIONS, DOCKER_ROLES, EXISTING, EXPORT_GROUPS, GROUPS, NODE_DIR, PHASES,
                      EXPANSION_LOCKED, ROLE_BY_ID, ROLE_IDS, ROLES, SECRET_GROUPS, SECRET_SHARED, SOURCES,
-                     VIP_OPTIONS, WAZUH_ROLES, port_classes)
+                     USES_DOCKER, VIP_OPTIONS, WAZUH_ROLES, port_classes)
 from .db import DB
 
 STATUS_OK = {"healthy"}
@@ -645,7 +645,8 @@ def create_app(data_dir: Path, node_dir: Path = NODE_DIR, background: bool = Tru
                                             "versions": versions, "sources": sources, "firewall": fw})
         db.event("info", f"Node {hostname} ({ip}) registered roles: {', '.join(final)}", node_id)
         return {"node_id": node_id, "node_token": token, "roles": assigned,
-                "deploy_mode": mode, "hardening": hard, "firewall": fw, "open_ports": open_ports, "port_classes": pclasses,
+                "deploy_mode": mode, "uses_docker": mode == "docker" or any(r in USES_DOCKER for r in assigned),
+                "hardening": hard, "firewall": fw, "open_ports": open_ports, "port_classes": pclasses,
                 "manager_syslog": 514 in pclasses["intake"], "log_shipping": log_shipping,
                 "versions": versions, "sources": sources, "order": [r for r in ROLE_IDS if r in assigned], "options": opts,
                 "cluster_name": plan.get("cluster_name"), "bootstrap_url": plan["bootstrap_url"]}
@@ -1074,6 +1075,11 @@ def create_app(data_dir: Path, node_dir: Path = NODE_DIR, background: bool = Tru
         return out
 
     NETWORK_OPTIONS = ("trusted_cidr", "cluster_cidr", "admin_cidr")
+
+    @app.get("/ui/api/design/options", dependencies=[Depends(require_viewer)])
+    def ui_design_options_get() -> dict:
+        return {k: opts.get(k) or "" for k in NETWORK_OPTIONS + tuple(VIP_OPTIONS.values())} | \
+            {"live_versions": opts.get("live_versions") or {}, "machines_installed": bool(db.q("SELECT 1 FROM nodes LIMIT 1"))}
 
     @app.post("/ui/api/design/options", dependencies=[Depends(require_admin)])
     def ui_design_options(body: dict) -> dict:

@@ -161,11 +161,11 @@ def vip_warnings(d: dict) -> list[str]:
     vips = d.get("vips") or {}
     if count(d, "log-pipeline") >= 2 and not vips.get("intake_vip"):
         out.append(f"{count(d, 'log-pipeline')} forwarders, but syslog devices and HTTP senders point at one address: set "
-                   "the floating address intake_vip (siemctl design option intake_vip=10.x.x.x) so they fail over "
+                   "the floating address intake_vip (Networks and floating addresses, or siemctl design option intake_vip=10.x.x.x) so they fail over "
                    "(the log-shipper role on Linux already knows every forwarder)")
     if not external(d, "wazuh") and count(d, "wazuh-dashboard") >= 2 and not vips.get("dashboard_vip"):
         out.append(f"{count(d, 'wazuh-dashboard')} dashboards without a shared address: set dashboard_vip so analysts "
-                   "reach a healthy one at the same URL")
+                   "reach a healthy one at the same URL (Networks and floating addresses, or siemctl design option dashboard_vip=10.x.x.x)")
     return out
 
 

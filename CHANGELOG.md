@@ -3,6 +3,39 @@
 All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses [Semantic Versioning](https://semver.org/).
 
+## [0.4.1] - 2026-12-24
+
+### Security
+- Module machines: every machine with a Docker-based module (GLPI, NetBox, Oxidized, Vaultwarden, Dependency-Track,
+  DefectDojo, Harbor, CISO Assistant, Canarytokens, the AppSec tools, Caldera, SeaweedFS) now gets the Docker part of
+  the hardening: `DOCKER-USER` rules per port class and the Docker daemon settings. In 0.4.0 only Keycloak, MISP,
+  Shuffle, IRIS and Greenbone did, so the ports Docker published for the others bypassed UFW. The post-install
+  exposure check also lists ports published by Docker. tests/module-hardening-test.py checks all 36 roles (290 checks).
+- Keycloak 26.8.4 (fixes 18 CVEs, and CVE-2026-127227, CVSS 9.6, fixed in 26.8.3: a brokered account could take
+  over a local administrator).
+- Velociraptor 0.77.6 (0.77.5 fixed CVE-2026-149145), static musl build, which runs on every supported system.
+
+### Fixed
+- Vector: 0.64.0 lost 3 to 40 % of the lines of a 20,000-line burst in its TLS socket source when the sender closed
+  the connection right after (0.63.0 and 0.51.1 delivered every line, measured with tests/pipeline-rig.sh). The
+  installer pins Vector 0.63.0 (`VECTOR_VERSION`), holds the package and moves a forwarder that got 0.64.0 back on
+  `install.sh --refresh`. The line limit moved to `framing.newline_delimited.max_length` (the old top-level
+  `max_length` is ignored by 0.64.0).
+- Vector's package repository signs with a new key since 08/12/2026: the official setup script
+  (install.datadoghq.com/vector/setup.sh) is used, and `--migrate` adds the key on machines installed earlier.
+- Velociraptor 0.77 writes its server and client packages into the `--output` directory: the roles failed to find
+  them.
+
+### Measured
+- Vector 0.63.0 rig: 20,000 / 20,000 (three bursts), broker killed 100,000 / 100,000, manager killed during a
+  200,000-event drain 190,191 / 200,000 (lines in the restarted manager's analysis queue were lost; README updated
+  from "0 lost").
+
+### Added
+- Console: "Networks and floating addresses" panel in the high availability stage of the wizard (trusted_cidr,
+  cluster_cidr, admin_cidr, intake_vip, dashboard_vip), with the API `GET /ui/api/design/options`. Event log times stay on
+  one line. New screenshots.
+
 ## [0.4.0] - 2026-12-23
 
 ### Added

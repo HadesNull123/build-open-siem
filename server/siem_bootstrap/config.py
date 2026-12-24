@@ -115,6 +115,11 @@ ROLES: list[dict] = [
 ROLE_IDS = [r["id"] for r in ROLES]
 # Roles that always run with Docker Compose; nodes with these roles use the "docker" hardening profile
 DOCKER_ROLES = ["keycloak", "misp", "shuffle", "dfir-iris", "greenbone"]
+# Every role that runs containers (Docker Compose stacks), whatever the deploy mode. A machine with one of them
+# gets the Docker part of the hardening (DOCKER-USER rules per port class, daemon settings): ports that Docker
+# publishes bypass UFW, so without it a module's web UI would be reachable from anywhere.
+USES_DOCKER = set(DOCKER_ROLES) | {"appsec-tools", "canarytokens", "ciso-assistant", "defectdojo", "dependency-track",
+                                   "glpi", "harbor", "netbox", "object-store", "oxidized", "purple-team", "vaultwarden"}
 # Roles with both install methods (native by default, docker with --deploy-mode docker)
 DUAL_MODE_ROLES = ["kafka"]
 # Tool groups shown in the web UI and siemctl: (id, title). Every role belongs to one group.

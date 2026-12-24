@@ -16,8 +16,13 @@ s_binary() {
 }
 s_package() {
   if pkg_installed velociraptor-client; then echo "Already installed"; return 0; fi
-  (cd /tmp && velociraptor --config /etc/velociraptor/client.config.yaml debian client --output /tmp/velociraptor-client.deb)
-  apt_install /tmp/velociraptor-client.deb
+  # --output is a directory since 0.77
+  local out=/tmp/velociraptor-deb deb
+  rm -rf "$out"; mkdir -p "$out"
+  (cd /tmp && velociraptor --config /etc/velociraptor/client.config.yaml debian client --output "$out/")
+  deb="$(find "$out" -maxdepth 1 -name 'velociraptor[-_]client*.deb' | head -1)"
+  [[ -n "$deb" ]] || die "Velociraptor did not build its client package in $out"
+  apt_install "$deb"
   svc_start velociraptor_client
 }
 role_health() {

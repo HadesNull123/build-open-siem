@@ -51,6 +51,13 @@ s_exposure() {
   allowed=" 22 9100 9598 $(json_get "$SIEM_ETC/node.json" "' '.join(str(x) for x in d.get('open_ports',[]))") $(sshd -T 2>/dev/null | awk '$1=="port"{print $2}' | paste -sd' ') "
   extra="$(ss -Hltn 2>/dev/null | awk '{print $4}' | grep -Ev '^(127\.|\[::1\]|::1)' | sed 's/.*://' | sort -un |
     while read -r p; do [[ "$allowed" == *" $p "* ]] || printf '%s ' "$p"; done)"
+  # Ports that Docker publishes have no listener when userland-proxy is off: read them from Docker itself
+  if command -v docker >/dev/null 2>&1; then
+    local dp
+    dp="$(docker ps --format '{{.Ports}}' 2>/dev/null | tr ',' '\n' | grep -oE '(0\.0\.0\.0|\[::\]|:::?):[0-9]+->' \
+      | grep -oE '[0-9]+->' | tr -d '>-' | sort -un | while read -r p; do [[ "$allowed" == *" $p "* || " $extra " == *" $p "* ]] || printf '%s ' "$p"; done)"
+    extra="${extra}${dp}"
+  fi
   echo "${extra:-none}" >"$HB/unexpected-ports.txt"
   if [[ -n "$extra" ]]; then
     report warn "Ports listening on the network that no planned role uses: $extra(see ss -ltnp; stop the service or firewall it)"

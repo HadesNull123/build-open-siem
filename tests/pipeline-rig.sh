@@ -12,7 +12,7 @@
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 W="${RIG_DIR:-/tmp/bos-rig}"; NET=bos-rig
-KAFKA_IMG="${KAFKA_IMG:-apache/kafka:4.4.0}"; VECTOR_IMG="${VECTOR_IMG:-timberio/vector:0.51.1-debian}"
+KAFKA_IMG="${KAFKA_IMG:-apache/kafka:4.4.0}"; VECTOR_IMG="${VECTOR_IMG:-timberio/vector:0.63.0-debian}"
 WAZUH_IMG="${WAZUH_IMG:-wazuh/wazuh-manager:4.14.12}"
 MANAGER_MAX_EPS="${MANAGER_MAX_EPS:-3000}"   # 2 managers share a 4-vCPU test machine; a dedicated 4-vCPU manager takes the 4,500 default
 ip_of() { docker inspect "$1" --format "{{(index .NetworkSettings.Networks \"$NET\").IPAddress}}"; }

@@ -18,7 +18,12 @@ MANIFEST="$HB/manifest.tsv"      # type<TAB>path (backup|created)
 CONTROLS="$HB/controls.tsv"      # CIS item<TAB>status<TAB>note
 
 level() { local l; l="$(json_get "$SIEM_ETC/node.json" "d.get('hardening',{}).get('level',1)")"; echo "${l:-1}"; }
-docker_mode() { [[ "$(json_get "$SIEM_ETC/node.json" "d.get('deploy_mode','native')")" == docker ]]; }
+# This machine runs containers: Docker mode, a role that uses Docker Compose (node.json uses_docker, from the
+# bootstrap server), or Docker already installed. The Docker rules are written before Docker is installed.
+docker_mode() {
+  [[ "$(json_get "$SIEM_ETC/node.json" "d.get('deploy_mode','native') == 'docker' or bool(d.get('uses_docker'))")" == True ]] \
+    || command -v dockerd >/dev/null 2>&1
+}
 test_mode() { [[ "$(plan_opt test_mode)" == True ]]; }
 ssh_key_only() { [[ "$(json_get "$SIEM_ETC/node.json" "d.get('hardening',{}).get('ssh_key_only',False)")" == True ]]; }
 

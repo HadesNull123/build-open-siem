@@ -2,12 +2,37 @@
 # Vector helpers shared by the log-pipeline role (forwarders) and the wazuh-server role (queue consumer).
 # shellcheck disable=SC2034
 
+# vector_pkg_version 0.63.0 -> the repository's package version of that release (such as 0.63.0-1)
+vector_pkg_version() {
+  apt-cache madison vector 2>/dev/null | awk -v w="$1" '{v=$3} v == w || index(v, w "-") == 1 {print v; exit}'
+}
+
 install_vector() {
+  local want="" have
   if ! pkg_installed vector; then
     curl -fsSL "$VECTOR_SETUP_URL" -o /tmp/vector-setup.sh
     bash /tmp/vector-setup.sh
-    apt_install vector
+    [[ -n "${VECTOR_VERSION:-}" ]] && { want="$(vector_pkg_version "$VECTOR_VERSION")"; [[ -n "$want" ]] || die "Vector $VECTOR_VERSION is not in the Vector repository"; }
+    apt_install "vector${want:+=$want}"
+  elif apt_wait_lock && apt-get update 2>&1 | grep -i 'vector' | grep -qiE 'NO_PUBKEY|EXPKEYSIG|KEYEXPIRED|not signed|invalid signature'; then
+    # Installed before the repository's key change (08/12/2026): add the new key, keep the repository as it is
+    curl -fsSL "$VECTOR_SETUP_URL" -o /tmp/vector-setup.sh
+    bash /tmp/vector-setup.sh --migrate || warn "Could not add the new Vector signing key: see vector.dev/deprecations"
   fi
+  have="$(dpkg-query -W -f='${Version}' vector 2>/dev/null || true)"
+  if [[ -n "${VECTOR_VERSION:-}" && "$have" != "$VECTOR_VERSION" && "$have" != "$VECTOR_VERSION"-* ]]; then
+    # e.g. 0.64.0 installed by an earlier run: move to the tested release (a downgrade is allowed for this package)
+    apt-mark unhold vector >/dev/null 2>&1 || true
+    apt_wait_lock; apt-get update -qq || true
+    want="$(vector_pkg_version "$VECTOR_VERSION")"
+    if [[ -n "$want" ]]; then
+      DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --allow-downgrades "vector=$want" \
+        || warn "Could not install Vector $want (installed: $have)"
+    else
+      warn "Vector $VECTOR_VERSION is not in the Vector repository: keeping $have"
+    fi
+  fi
+  [[ -n "${VECTOR_VERSION:-}" ]] && apt-mark hold vector >/dev/null 2>&1 || true
   vector --version
 }
 

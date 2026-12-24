@@ -321,6 +321,11 @@ From 0.3.x to 0.4.0, `--refresh` (without `--force`) is enough: on the forwarder
 archive and the snapshots to the local S3 balancer. Run it on one indexer at a time, because the indexer restarts
 when its S3 endpoint changes.
 
+From 0.4.0 to 0.4.1, run `--refresh` on every machine: on the forwarders it installs the tested Vector release (0.63.0)
+in place of 0.64.0, which loses lines in a burst; on the machines with a Docker-based module it writes the
+`DOCKER-USER` rules and the Docker daemon settings that 0.4.0 left out. Velociraptor and Keycloak are new versions:
+re-run their roles with `--refresh --force` on their machines.
+
 Components themselves (Wazuh, Kafka, OpenBao...) are upgraded with their own procedures, as for any installation of
 them. The pinned versions of each release are in `node/versions.env`.
 

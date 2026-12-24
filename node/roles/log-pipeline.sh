@@ -18,7 +18,7 @@
 source "$SIEM_HOME/bundle/lib/vector.sh"
 STEPS=(install wait_manager tls haproxy config service vip)
 # Re-run by install.sh --refresh when machines or modules are added to the cluster later
-REFRESH_STEPS=(haproxy config service vip)
+REFRESH_STEPS=(install haproxy config service vip)
 VCFG=/etc/vector/vector.yaml
 
 has_source() { json_get "$SIEM_ETC/node.json" "'$1' in d.get('sources', [])" | grep -q True; }
@@ -132,6 +132,8 @@ data_dir: /var/lib/vector
 api:
   enabled: true
   address: 127.0.0.1:8686
+# Line limit (1 MiB) under framing.newline_delimited: Vector 0.64 ignores the old top-level max_length, and with
+# no limit there its TCP source lost or stalled lines in a burst (tests/pipeline-rig.sh, 20,000 lines).
 sources:
   vector_metrics:
     type: internal_metrics
@@ -139,11 +141,12 @@ sources:
     type: socket
     mode: tcp
     address: 0.0.0.0:6514
-    max_length: 1048576
     decoding:
       codec: bytes
     framing:
       method: newline_delimited
+      newline_delimited:
+        max_length: 1048576
 $(tls_yaml "    " server)
 YAML
   if [[ "$src" == *" syslog-plain "* ]]; then
@@ -163,6 +166,8 @@ YAML
       codec: bytes
     framing:
       method: newline_delimited
+      newline_delimited:
+        max_length: 1048576
 YAML
   fi
   if [[ "$src" == *" http "* ]]; then
@@ -178,6 +183,8 @@ YAML
       codec: bytes
     framing:
       method: newline_delimited
+      newline_delimited:
+        max_length: 1048576
 $(tls_yaml "    ")
 YAML
   fi

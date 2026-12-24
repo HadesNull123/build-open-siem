@@ -26,8 +26,13 @@ s_config() {
 
 s_package() {
   if pkg_installed velociraptor-server; then echo "Package already installed"; return 0; fi
-  (cd /tmp && velociraptor --config "$CFG" debian server --binary /usr/local/bin/velociraptor --output /tmp/velociraptor-server.deb)
-  apt_install /tmp/velociraptor-server.deb
+  # --output is a directory since 0.77 (the package is named velociraptor-server-<version>.amd64.deb inside it)
+  local out=/tmp/velociraptor-deb deb
+  rm -rf "$out"; mkdir -p "$out"
+  (cd /tmp && velociraptor --config "$CFG" debian server --binary /usr/local/bin/velociraptor --output "$out/")
+  deb="$(find "$out" -maxdepth 1 -name 'velociraptor[-_]server*.deb' | head -1)"
+  [[ -n "$deb" ]] || die "Velociraptor did not build its server package in $out"
+  apt_install "$deb"
   svc_start velociraptor_server
   wait_port 8889 120
 }

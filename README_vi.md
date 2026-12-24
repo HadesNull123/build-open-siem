@@ -2,7 +2,7 @@
 
 [English](README.md) | **Tiếng Việt** | [简体中文](README_zh-CN.md) | [日本語](README_ja.md) | [한국어](README_ko.md)
 
-Hướng dẫn sử dụng từng bước (bản 0.4.0): [docs/user-guide_vi.md](docs/user-guide_vi.md)
+Hướng dẫn sử dụng từng bước (bản 0.4.1): [docs/user-guide_vi.md](docs/user-guide_vi.md)
 
 **Triển khai trọn bộ SIEM, XDR và SOC mã nguồn mở (Wazuh, Kafka, Vector, SeaweedFS, Suricata, Zeek, MISP, Shuffle, DFIR-IRIS, Velociraptor, Keycloak, OpenBao, Falco, Kyverno và hơn 30 công cụ khác) trên VM thông thường, từ một máy chủ bootstrap tạm thời: trình hướng dẫn cài đặt theo từng giai đoạn, gói Minimal / Full / Custom, mọi log đi qua hàng đợi Kafka, cài từ xa qua SSH, hardening theo CIS, tường lửa máy chủ tùy chọn, kiểm chứng đầu cuối, bản đồ topology trực tiếp, báo cáo cuối cùng và gỡ bỏ máy chủ bootstrap một cách an toàn.**
 
@@ -332,7 +332,7 @@ Các dòng log trên máy (syslog, log ứng dụng, Suricata, Zeek, ClamAV/YARA
 
 ## Năng lực xử lý và định cỡ
 
-Đo trong sandbox (image Wazuh 4.14.12 chính thức, Kafka 4.4.0, Vector 0.51.1, 4 vCPU dùng chung cho cả bộ thử; mỗi sự kiện là một dòng sshd sinh ra cảnh báo, trường hợp nặng nhất). Nguồn: `tests/pipeline-rig.sh`, `tests/pipeline-load-test.sh`.
+Đo trong sandbox (image Wazuh 4.14.12 chính thức, Kafka 4.4.0, Vector 0.51.1; test dồn tải và sự cố chạy lại với Vector 0.63.0 ở bản 0.4.1, 4 vCPU dùng chung cho cả bộ thử; mỗi sự kiện là một dòng sshd sinh ra cảnh báo, trường hợp nặng nhất). Nguồn: `tests/pipeline-rig.sh`, `tests/pipeline-load-test.sh`.
 
 | Tốc độ gửi, 30 giây | Tới nơi | Thời gian xả sau khi gửi xong | Bị Wazuh bỏ |
 |---|---|---|---|
@@ -368,6 +368,8 @@ Kiểm thử độ ổn định cho 0.2.1 (cùng bộ thử, đếm theo mã s�
 | Cài mới bootstrap bằng Docker, wizard theo giai đoạn, gói Minimal và Full | Cả hai đều apply được (8 máy / 36 vCPU và 20 máy / 90 vCPU); sau khi khởi động lại, server chờ khoá cho tới khi nhập passphrase |
 | Nâng cấp thư mục dữ liệu bootstrap từ 0.1.x (13f75aa) | 12 / 12 kiểm tra |
 | Chạy lại bộ cài trên node đã cài (script xuất ra, container) | Cả hai lần chạy lại thoát 0, bỏ qua các bước đã xong (30 và 8), Kafka vẫn chạy, cụm vẫn COMPLETE; cơ sở dữ liệu và log server không chứa mật khẩu cài đặt hay passphrase của kho bí mật |
+
+Chạy lại ở bản 0.4.1 với Vector 0.63.0 (bản được ghim): dồn 20.000 sự kiện cùng lúc nhận đủ 20.000 / 20.000 cả ba lần (Vector 0.64.0 mất 3 đến 40 % với cùng mức dồn, nên không dùng); tắt một broker khi đang gửi, 100.000 / 100.000; tắt một manager và consumer của nó khi đang xả 200.000 sự kiện, **190.191 / 200.000**: 9.809 dòng bị mất nằm trong hàng đợi phân tích của manager khi bài test khởi động lại Wazuh 20 giây sau khi máy lên lại (kho lưu trữ log gốc vẫn giữ chúng). Khởi động lại Wazuh khi spool còn tồn có thể mất phần analysisd đang giữ, nên hãy khởi động lại manager khi độ trễ hàng đợi thấp.
 
 Cần chuẩn bị gì (trung bình 300 byte mỗi sự kiện, đỉnh khoảng gấp 3 lần trung bình):
 
@@ -566,6 +568,7 @@ Chưa kiểm thử trong sandbox (cần VM thật, quyền truy cập kernel ho�
 | ![Overview](docs/screenshots/01-overview.png) Overview: role, máy, lệnh cài, log sự kiện | ![Setup wizard](docs/screenshots/02-wizard.png) Trình hướng dẫn cài đặt theo từng giai đoạn |
 | ![Tools](docs/screenshots/03-tools-packages.png) Công cụ theo nhóm, đánh dấu gói Minimal | ![Remote install](docs/screenshots/04-remote-install.png) Cài từ xa qua SSH |
 | ![Topology map](docs/screenshots/05-topology-map.png) Bản đồ topology | ![Decommission](docs/screenshots/07-decommission.png) Các bước kiểm tra khi gỡ bỏ |
+| ![High availability](docs/screenshots/02b-wizard-ha.png) Giai đoạn tính sẵn sàng cao: mạng và địa chỉ nổi | ![High availability, dark](docs/screenshots/09-wizard-ha-dark.png) Như bên trái, giao diện tối |
 | ![Report](docs/screenshots/06-report.png) Báo cáo triển khai | ![Dark theme](docs/screenshots/08-overview-dark.png) Giao diện tối |
 | ![Mobile](docs/screenshots/10-mobile-overview.png) Điện thoại | ![Login](docs/screenshots/00-login.png) Đăng nhập |
 | ![Kafka node](docs/screenshots/terminal-node-kafka.png) Cài node trong terminal | ![Docker bootstrap](docs/screenshots/terminal-docker-bootstrap.png) Kết quả của `install-bootstrap.sh` (mật khẩu đã được che) |

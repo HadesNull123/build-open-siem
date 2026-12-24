@@ -5,7 +5,7 @@
 **Deploy a complete open-source SIEM, XDR and SOC stack (Wazuh, Kafka, Vector, SeaweedFS, Suricata, Zeek, MISP, Shuffle, DFIR-IRIS, Velociraptor, Keycloak, OpenBao, Falco, Kyverno and 30+ more) on plain VMs, from one temporary bootstrap server: a staged setup wizard, Minimal / Full / Custom packages, every log through a Kafka queue, remote install over SSH, CIS hardening, an optional host firewall, end-to-end verification, a live topology map, a final report, and a safe decommission of the bootstrap server.**
 
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
-![Version](https://img.shields.io/badge/version-0.4.0-informational)
+![Version](https://img.shields.io/badge/version-0.4.1-informational)
 ![Target OS](https://img.shields.io/badge/target-Ubuntu%2022.04%20%7C%2024.04%20%7C%20Debian%2012-E95420?logo=ubuntu&logoColor=white)
 ![Bootstrap](https://img.shields.io/badge/bootstrap-FastAPI%20%2B%20SQLite-009688?logo=fastapi&logoColor=white)
 ![Console](https://img.shields.io/badge/console-Next.js%20%2B%20Tailwind%20%2B%20shadcn%2Fui-000000?logo=nextdotjs&logoColor=white)
@@ -301,7 +301,7 @@ Useful node flags: `--list`, `--role a,b`, `--harden/--no-harden`, `--cis-level 
 
 ### Ports and the firewalls
 
-Every port a role opens belongs to one class: **cluster** ports (indexer, Kafka, OpenBao, S3, metrics) accept only `cluster_cidr`, **intake** ports (agents, syslog, HTTP logs, decoys) accept the log sources in `trusted_cidr`, **admin** ports (web UIs) accept `admin_cidr`, and loopback-only ports (Prometheus 9090, Keycloak management 9000, Velociraptor API 8001) are never opened. With `admin_cidr` set, SSH is limited to the admin network, the cluster, the bootstrap server and the sessions open during the install; without it SSH stays open so nobody is locked out. The UFW rules of the hardening (on by default), the `DOCKER-USER` chain for published container ports (matched on the original port) and the optional nftables table below all use these classes. The manager's syslog port 514 is opened only when logs do not go through the queue. Set the three networks with `install-bootstrap.sh --trusted-cidr/--cluster-cidr/--admin-cidr` or `siemctl design option`; the full table is in the [user guide](docs/user-guide.md#10-ports-and-networks).
+Every port a role opens belongs to one class: **cluster** ports (indexer, Kafka, OpenBao, S3, metrics) accept only `cluster_cidr`, **intake** ports (agents, syslog, HTTP logs, decoys) accept the log sources in `trusted_cidr`, **admin** ports (web UIs) accept `admin_cidr`, and loopback-only ports (Prometheus 9090, Keycloak management 9000, Velociraptor API 8001) are never opened. With `admin_cidr` set, SSH is limited to the admin network, the cluster, the bootstrap server and the sessions open during the install; without it SSH stays open so nobody is locked out. The UFW rules of the hardening (on by default, on every machine, module machines included), the `DOCKER-USER` chain for published container ports (matched on the original port, written on every machine that runs a Docker-based module, before Docker is installed) and the optional nftables table below all use these classes. The manager's syslog port 514 is opened only when logs do not go through the queue. Set the three networks with `install-bootstrap.sh --trusted-cidr/--cluster-cidr/--admin-cidr` or `siemctl design option`; the full table is in the [user guide](docs/user-guide.md#10-ports-and-networks).
 
 #### Optional nftables allow-list
 
@@ -340,7 +340,7 @@ Log lines on the hosts (syslog, application logs, Suricata, Zeek, ClamAV/YARA, O
 
 ## Capacity and sizing
 
-Measured in the sandbox (official Wazuh 4.14.12 image, Kafka 4.4.0, Vector 0.51.1, 4 vCPU shared by the whole rig; every event is an sshd line that raises an alert, the heaviest case). Source: `tests/pipeline-rig.sh`, `tests/pipeline-load-test.sh`.
+Measured in the sandbox (official Wazuh 4.14.12 image, Kafka 4.4.0, Vector 0.51.1; bursts and failures re-run with Vector 0.63.0 in 0.4.1, 4 vCPU shared by the whole rig; every event is an sshd line that raises an alert, the heaviest case). Source: `tests/pipeline-rig.sh`, `tests/pipeline-load-test.sh`.
 
 | Offered rate, 30 s | Delivered | Drain after the send | Dropped by Wazuh |
 |---|---|---|---|
@@ -376,6 +376,8 @@ Stability tests for 0.2.1 (same rig, at least once delivery counted by unique ev
 | Fresh Docker bootstrap, staged wizard, Minimal and Full packages | Both applied (8 machines / 36 vCPU and 20 machines / 90 vCPU); after a restart the server waits locked for the passphrase |
 | Upgrade of a bootstrap data directory from 0.1.x (13f75aa) | 12 / 12 checks |
 | Installers run again on installed nodes (exported scripts, containers) | Both re-runs exit 0, finished steps skipped (30 and 8), Kafka kept running, cluster still COMPLETE; the database and the server log hold no install password or vault passphrase |
+
+Re-run for 0.4.1 with Vector 0.63.0 (the pinned release): a 20,000-event burst delivered 20,000 / 20,000 three times (Vector 0.64.0 lost 3 to 40 % of the same burst, so it is not used); a broker killed while sending, 100,000 / 100,000; a manager and its consumer killed during a 200,000-event drain, **190,191 / 200,000**: the 9,809 lines lost were in the restarted manager's analysis queue when the test restarted Wazuh 20 seconds after it came back (the raw archive keeps them). A Wazuh restart while its spool holds a backlog can lose what analysisd has queued, so restart managers when the queue lag is low.
 
 What to plan for (average 300 bytes per event, peaks about 3 times the average):
 
@@ -585,10 +587,11 @@ Sandbox: 4 vCPU, Docker, official upstream images; no real VMs. The test scripts
 | Remote install over SSH against a real sshd container: host key pinning, wrong key refused, password and key auth, sudo, batch, retry, resume, nothing left on the target, no credential in DB or logs | `remote-install-test.py` | 21/21 pass |
 | Firewall: rules from the topology, SSH kept, rollback timer, Docker ports, reload at boot, off switch | `firewall-test.sh` | 25/25 pass |
 | Service resilience: `kill -9`, reboot, firewall reload, Compose units | `service-resilience-test.sh` | 10/10 pass |
-| Queue pipeline load ramp and failures (manager, broker, forwarder) | `pipeline-rig.sh`, `pipeline-load-test.sh` | See [Capacity and sizing](#capacity-and-sizing): 0 events lost |
+| Queue pipeline load ramp and failures (manager, broker, forwarder) | `pipeline-rig.sh`, `pipeline-load-test.sh` | See [Capacity and sizing](#capacity-and-sizing): 0 lost for bursts and a broker failure; a manager restarted during a backlog lost 4.9 % of a 200,000-event drain |
 | Adding modules after decommission: handover package, `siemctl restore`, same CA and secrets, live Wazuh version, core roles refused, new module registers, `expansion` list, refresh; port classes and the UFW / DOCKER-USER / nftables rules built from them; network options | `expansion-test.py` | 50/50 pass |
 | Real installs in containers: exported and `curl` scripts, re-run (31 and 9 steps skipped), `--refresh` and `--renew-cert` on installed machines, cluster still COMPLETE, no secret in the database or log | `e2e-containers.sh` (`RERUN=1`) | pass |
 | High availability: one machine per component accepted with its single points of failure, sizes that cannot survive one failure refused, floating-address warnings, VIP in the forwarder certificate only from the plan, keepalived / UFW / nftables / HAProxy configurations (checked by keepalived and HAProxy) | `ha-test.py` | 36/36 pass |
+| Module machines: one machine per role (36 roles) gets the CIS and post-install hardening, the Docker hardening when the role runs containers, UFW and DOCKER-USER rules for exactly the role's ports in their class, no loopback-only port, SSH limited, every published container port planned | `module-hardening-test.py` | 290/290 pass |
 | Floating intake address and S3 balancer failover with real keepalived and HAProxy in containers | `vip-failover-test.sh` | 12/12 pass |
 | Clients without a certificate or with another CA, on 6514 and Kafka | `cert-reject-test.sh` | 7/7 pass |
 | Brownfield checks against real Kafka, Wazuh manager, Prometheus and SeaweedFS S3 (positive and negative cases) | `brownfield-test.py` | 12/12 pass |
@@ -615,6 +618,7 @@ Not tested in the sandbox (needs real VMs, kernel access or hosts the sandbox bl
 | ![Tools](docs/screenshots/03-tools-packages.png) Tools by category, with the Minimal package marked | ![Remote install](docs/screenshots/04-remote-install.png) Remote install over SSH |
 | ![Topology map](docs/screenshots/05-topology-map.png) Topology map | ![Decommission](docs/screenshots/07-decommission.png) Decommission checks |
 | ![Report](docs/screenshots/06-report.png) Deployment report | ![Dark theme](docs/screenshots/08-overview-dark.png) Dark theme |
+| ![High availability stage](docs/screenshots/02b-wizard-ha.png) High availability stage: networks and floating addresses | ![High availability stage, dark](docs/screenshots/09-wizard-ha-dark.png) Same, dark theme |
 | ![Mobile](docs/screenshots/10-mobile-overview.png) Phone | ![Login](docs/screenshots/00-login.png) Login |
 | ![Kafka node](docs/screenshots/terminal-node-kafka.png) Node install in a terminal | ![Docker bootstrap](docs/screenshots/terminal-docker-bootstrap.png) `install-bootstrap.sh` output (passwords masked) |
 
