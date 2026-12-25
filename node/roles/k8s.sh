@@ -148,11 +148,19 @@ YAML
 }
 
 s_wazuh_agent() {
-  local pw managers master
-  pw="$(need_secret common/wazuh_enrollment_password)"
+  local pw managers master enroll_env
   managers="$(peers wazuh-server | awk '{printf "%s%s", (NR>1?",":""), $3}')"
   master="$(mgr)"
   kc create namespace wazuh-agent --dry-run=client -o yaml | kc apply -f -
+  if cluster_wazuh5; then
+    # Wazuh 5: the node agents enroll with the master's token (the token carries the manager address and CA pin)
+    kv_wait wazuh/tokens_minted 21600 >/dev/null
+    pw="$(secret_get "wazuh/enrollment_token/$(peers wazuh-server | awk '$1==1{print $2}')")" || die "No Wazuh 5 enrollment token"
+    enroll_env='WAZUH_ENROLLMENT_TOKEN="$PW"'
+  else
+    pw="$(need_secret common/wazuh_enrollment_password)"
+    enroll_env='WAZUH_MANAGER="$MGRS" WAZUH_REGISTRATION_SERVER="$MASTER" WAZUH_REGISTRATION_PASSWORD="$PW"'
+  fi
   kc -n wazuh-agent create secret generic wazuh-enroll --from-literal=password="$pw" \
     --dry-run=client -o yaml | kc apply -f -
   # Privileged DaemonSet: enters the node namespaces (nsenter) to install the wazuh-agent package on the node itself;
@@ -169,12 +177,12 @@ data:
         curl -fsSL https://packages.wazuh.com/key/GPG-KEY-WAZUH | gpg --dearmor --yes -o /usr/share/keyrings/wazuh.gpg
         echo "deb [signed-by=/usr/share/keyrings/wazuh.gpg] ${WAZUH_APT_REPO} stable main" > /etc/apt/sources.list.d/wazuh.list
         apt-get update -qq
-        WAZUH_MANAGER="\$MGRS" WAZUH_REGISTRATION_SERVER="\$MASTER" WAZUH_REGISTRATION_PASSWORD="\$PW" \
+        $enroll_env \
           WAZUH_AGENT_NAME="k8s-\$(hostname -s)" apt-get install -y -qq wazuh-agent=${WAZUH_AGENT_VERSION}
       else
         rpm --import https://packages.wazuh.com/key/GPG-KEY-WAZUH
-        printf '[wazuh]\nname=Wazuh\nbaseurl=https://packages.wazuh.com/4.x/yum/\ngpgcheck=1\nenabled=1\n' > /etc/yum.repos.d/wazuh.repo
-        WAZUH_MANAGER="\$MGRS" WAZUH_REGISTRATION_SERVER="\$MASTER" WAZUH_REGISTRATION_PASSWORD="\$PW" \
+        printf '[wazuh]\nname=Wazuh\nbaseurl=%s\ngpgcheck=1\nenabled=1\n' "${WAZUH_APT_REPO%/apt/}/yum/" > /etc/yum.repos.d/wazuh.repo
+        $enroll_env \
           WAZUH_AGENT_NAME="k8s-\$(hostname -s)" yum install -y wazuh-agent-${WAZUH_AGENT_VERSION}
       fi
       if [ -f /var/log/kubernetes/audit/audit.log ] && ! grep -q kubernetes/audit /var/ossec/etc/ossec.conf; then

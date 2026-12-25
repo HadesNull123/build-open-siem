@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
 # Wazuh agent: monitors this machine and reads extra logs declared by other roles (agent.d/*.xml).
+# Wazuh 4: the agent knows every manager (failover) and enrolls with the password over 1515, verifying the manager
+# with the cluster CA. Wazuh 5: the agent dials one manager (chosen per host, so agents spread) and enrolls with that
+# manager's token over HTTPS 1517; the token pins the Wazuh CA, so the agent verifies the manager on its own.
 # shellcheck disable=SC2034
 STEPS=(wait_manager repo install e2e_source localfiles)
 OSSEC=/var/ossec
@@ -43,6 +46,7 @@ s_install() {
   else
     install -D -m 644 "$SIEM_TLS/ca.crt" "$ca"
   fi
+  if cluster_wazuh5; then w5_install; return; fi
   if pkg_installed wazuh-agent; then echo "Agent already installed"; else
     local pw mgrs master
     if ext_on wazuh; then pw="$(secret_get external/wazuh/enrollment_password 2>/dev/null || true)"
@@ -67,6 +71,21 @@ else:
 open(p, "w").write(s)
 PY
   fi
+}
+
+# Wazuh 5: one manager per host (Wazuh 5 agents have no failover list), spread with the same hash as Wazuh 4
+w5_manager_name() {
+  peers wazuh-server | awk -v h="$(hostname -s | cksum | cut -d' ' -f1)" '{n[NR]=$2} END {if (NR) print n[h%NR+1]}'
+}
+w5_install() {
+  if pkg_installed wazuh-agent; then echo "Agent already installed"; return 0; fi
+  local m tok
+  m="$(w5_manager_name)"; [[ -n "$m" ]] || die "No Wazuh manager in the cluster yet"
+  kv_wait wazuh/tokens_minted 21600 >/dev/null
+  tok="$(secret_get "wazuh/enrollment_token/$m")" || die "No enrollment token for manager $m in the vault"
+  WAZUH_ENROLLMENT_TOKEN="$tok" WAZUH_AGENT_NAME="$(hostname -s)" apt_install "wazuh-agent=${WAZUH_AGENT_VERSION}"
+  apt-mark hold wazuh-agent
+  note "Wazuh 5 agent enrolled with manager $m"
 }
 
 s_e2e_source() {
@@ -108,10 +127,12 @@ PY
     eps=500
     grep -qE '^(sensor|dns-rpz|mail-security)$' <<<"$(json_get "$SIEM_ETC/node.json" "chr(10).join(d.get('roles', []))")" && eps=1000
   fi
+  # Wazuh 5 ignores <client_buffer>: the agent sends in batches (<agent><batch>, set below)
+  cluster_wazuh5 && python3 "$SIEM_HOME/bundle/lib/wazuh5-conf.py" agent-batch "$conf"
   {
     echo "<!-- siem-installer:agent.d BEGIN -->"
     echo "<ossec_config>"
-    printf '  <client_buffer>\n    <disabled>no</disabled>\n    <queue_size>50000</queue_size>\n    <events_per_second>%s</events_per_second>\n  </client_buffer>\n' "$eps"
+    cluster_wazuh5 || printf '  <client_buffer>\n    <disabled>no</disabled>\n    <queue_size>50000</queue_size>\n    <events_per_second>%s</events_per_second>\n  </client_buffer>\n' "$eps"
     # Log lines go through the queue when this node has the log shipper; the agent then reads no log file
     if ! has_role log-shipper && compgen -G "$SIEM_ETC/agent.d/*.xml" >/dev/null; then cat "$SIEM_ETC"/agent.d/*.xml; fi
     echo "</ossec_config>"
@@ -122,7 +143,7 @@ PY
 
 emit_e2e() {
   local n; n="$(cat "$SIEM_STATE/wazuh-agent/e2e.nonce")"
-  printf '%s %s siem-e2e: SIEM-E2E-TEST nonce=%s source=agent\n' "$(date '+%b %e %H:%M:%S')" "$(hostname -s)" "$n" \
+  printf '%s %s %s\n' "$(date '+%b %e %H:%M:%S')" "$(hostname -s)" "$(e2e_msg "$n" agent)" \
     >>/var/log/siem-e2e.log
   kv_put "e2e/wazuh-agent/$(hostname -s)" "$n"
 }
@@ -131,7 +152,9 @@ role_health() {
   emit_e2e
   hc_svc wazuh-agent
   hc "agent connected to the manager" grep -q "status='connected'" "$OSSEC/var/run/wazuh-agentd.state"
-  if ! ext_on wazuh || [[ -n "$(ext_get wazuh ca_pem)" ]]; then
+  if cluster_wazuh5; then
+    hc "agent trusts the Wazuh CA from its enrollment token" test -s "$OSSEC/etc/certs/root-ca.pem"
+  elif ! ext_on wazuh || [[ -n "$(ext_get wazuh ca_pem)" ]]; then
     hc "agent verifies the manager certificate on enrollment" grep -q '<server_ca_path>' "$OSSEC/etc/ossec.conf"
   fi
 }

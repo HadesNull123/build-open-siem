@@ -85,8 +85,8 @@ CONF
 
 emit_e2e() {
   local n; n="$(e2e_nonce)"
-  printf '%s %s siem-e2e: SIEM-E2E-TEST nonce=%s source=log-shipper via=%s\n' \
-    "$(date '+%b %e %H:%M:%S')" "$(hostname -s)" "$n" "$(fwd_name)" >>/var/log/siem-e2e.log
+  printf '%s %s %s\n' "$(date '+%b %e %H:%M:%S')" "$(hostname -s)" "$(e2e_msg "$n" "log-shipper via=$(fwd_name)")" \
+    >>/var/log/siem-e2e.log
   kv_put "e2e/log-shipper/$(hostname -s)" "$n"
 }
 

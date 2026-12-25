@@ -2,7 +2,7 @@
 
 [English](README.md) | **Tiếng Việt** | [简体中文](README_zh-CN.md) | [日本語](README_ja.md) | [한국어](README_ko.md)
 
-Hướng dẫn sử dụng từng bước (bản 0.4.1): [docs/user-guide_vi.md](docs/user-guide_vi.md)
+Hướng dẫn sử dụng từng bước (bản 0.5.0): [docs/user-guide_vi.md](docs/user-guide_vi.md)
 
 **Triển khai trọn bộ SIEM, XDR và SOC mã nguồn mở (Wazuh, Kafka, Vector, SeaweedFS, Suricata, Zeek, MISP, Shuffle, DFIR-IRIS, Velociraptor, Keycloak, OpenBao, Falco, Kyverno và hơn 30 công cụ khác) trên VM thông thường, từ một máy chủ bootstrap tạm thời: trình hướng dẫn cài đặt theo từng giai đoạn, gói Minimal / Full / Custom, mọi log đi qua hàng đợi Kafka, cài từ xa qua SSH, hardening theo CIS, tường lửa máy chủ tùy chọn, kiểm chứng đầu cuối, bản đồ topology trực tiếp, báo cáo cuối cùng và gỡ bỏ máy chủ bootstrap một cách an toàn.**
 
@@ -112,6 +112,7 @@ sequenceDiagram
 - **Các công cụ được nối với nhau, rồi chứng minh là chạy được** bằng sự kiện giả lập qua từng luồng. Cụm chỉ `COMPLETE` khi mọi node và mọi tích hợp đều đạt.
 - **Bản đồ topology** trên giao diện và dạng SVG độc lập trong báo cáo và gói bàn giao.
 - **Gỡ bỏ an toàn**: kiểm tra, gói bàn giao mã hóa, sao chép bí mật và khóa CA sang OpenBao, rồi xóa sạch bằng cách ghi đè mọi file.
+- **Wazuh 4.14 hoặc 5.0**: chọn một lần cho mỗi cụm trong trình hướng dẫn (`wazuh_major`). Cụm Wazuh 5 đăng ký agent bằng token qua 1517 và đóng 1514/1515, mỗi manager có một agent Wazuh 5 cục bộ đọc hàng đợi, và các data stream được đặt thời gian lưu; những gì Wazuh 5 chưa làm được thì bị từ chối hoặc ghi là làm tay ([hướng dẫn sử dụng, mục 13](docs/user-guide_vi.md#13-wazuh-414-hay-wazuh-50)).
 - **Giao diện mới**: Next.js render phía server, Tailwind CSS, shadcn/ui, responsive, giao diện tối và sáng, chống CSRF, header bảo mật nghiêm ngặt.
 - **Xuất script** theo từng công cụ, theo nhóm hoặc gộp tất cả, có ghi tên, công dụng và nhóm của từng công cụ ngay trong script.
 - **Chạy ở bất cứ đâu**: VM thông thường trên mọi hypervisor hay cloud; SeaweedFS là kho đối tượng mặc định; không cần IP ảo, không cần Kubernetes cho các công cụ SOC.
@@ -302,7 +303,7 @@ Các cờ hữu ích trên node: `--list`, `--role a,b`, `--harden/--no-harden`,
 | Loại cổng | Cho phép từ |
 |---|---|
 | Cổng nội bộ cụm (indexer, Kafka, OpenBao, S3, metrics, cluster Wazuh) | Chỉ các máy trong cụm |
-| Cổng nhận log (agent 1514/1515, syslog 6514/5514, HTTP 8088, DNS, honeypot) | Mạng nguồn log (`trusted_cidr`) và cụm |
+| Cổng nhận log (agent 1514/1515, hoặc 1517 với Wazuh 5; syslog 6514/5514, HTTP 8088, DNS, honeypot) | Mạng nguồn log (`trusted_cidr`) và cụm |
 | Cổng quản trị (giao diện web, SSH) | Mạng quản trị khai báo bằng `--admin-cidr`, và cụm |
 
 Nó **không thể cắt phiên SSH của bạn**: kết nối đã thiết lập luôn được chấp nhận, cổng SSH đang dùng luôn được mở cho mạng quản trị, rule được kiểm tra trước khi nạp, và một bộ hẹn giờ rollback (`SIEM_FW_ROLLBACK_SECS`, mặc định 180 giây) sẽ gỡ rule đi trừ khi máy chủ bootstrap vẫn kết nối được tới node. Các cổng do Docker publish được lọc theo cổng đích gốc, nên Docker vẫn chạy bình thường. Rule được nạp lại khi khởi động máy (`siem-firewall.service`); `siem-firewall-off` gỡ chúng. Một health check khác báo mọi cổng đang lắng nghe mà kế hoạch không dự kiến.
@@ -548,6 +549,10 @@ Sandbox: 4 vCPU, Docker, image chính thức của các dự án gốc; không c
 | Kiểm tra brownfield với Kafka, Wazuh manager, Prometheus và SeaweedFS S3 thật (cả trường hợp đúng và sai) | `brownfield-test.py` | 12/12 đạt |
 | Gỡ bỏ: cụm hoàn tất, bàn giao, xóa sạch, rồi một agent mới enroll mà không cần máy chủ bootstrap | `decommission-test.py` | 9/9 đạt |
 | Cấu hình Wazuh với image chính thức (module cloud, agent kiểm tra CA, ISM giữ dữ liệu, snapshot) | `wazuh-images-check.sh` | đạt (bản phát hành trước) |
+| Wazuh 5 trong tiến trình: tuỳ chọn `wazuh_major` và việc khoá nó, các lần từ chối của trình hướng dẫn, `config.yml` được bộ cài 5.0 thật chấp nhận (chứng chỉ cho mọi node), firewall chỉ mở 1517, quyền ghi token trong vault, phiên bản trong install.sh, dòng kiểm tra đầu cuối, các hàm chỉnh file setup và cấu hình trên chính file của image | `wazuh5-test.py` | đạt 53/53 |
+| Wazuh 5 với image chính thức 5.0.0 (indexer, manager, agent): policy lưu trữ được nạp, 1514/1515/514 đóng, đăng ký bằng token (token bị sửa thì bị từ chối), agent cục bộ đọc spool, tìm thấy dòng kiểm tra đầu cuối, giữ dòng không giải mã được, dồn 20.000 dòng, indexer dừng 60 giây, đo khi manager khởi động lại | `wazuh5-images-check.sh` | 17/17 (manager khởi động lại: 38.000/40.000) |
+| Dữ liệu máy chủ bootstrap của bản 0.4.1 mở bằng bản 0.5.0: vault, node, token, dữ liệu và bí mật giữ nguyên; cluster giữ Wazuh 4.14 và không cho chuyển sang 5.0 | `upgrade-test.py` | 14/14 đạt |
+| Nâng cấp module với image chính thức: GLPI 11.0.14 lên 12.0.3 giữ dữ liệu, Dependency-Track 5.2.3 trên PostgreSQL, Dependency-Track 4.x giữ ở 4.14.8, Oxidized 0.38.1 lên 1.0.0 giữ danh sách thiết bị | `module-upgrade-test.sh` | đạt 19/19 |
 | Kiểm tra tĩnh: ShellCheck trên mọi script, pyflakes, build TypeScript của giao diện | - | sạch |
 
 Chưa kiểm thử trong sandbox (cần VM thật, quyền truy cập kernel hoặc những máy chủ mà sandbox chặn): cài đặt đầy đủ từ gói của mọi role trên VM Ubuntu và Debian thật, Kubernetes, bắt gói tin bằng Suricata/Zeek, và phần lớn công cụ ở giai đoạn 3 đến 6. Các kiểm thử độ ổn định chạy trên sandbox 4 vCPU, không phải trên manager riêng; khởi động lại máy thật có systemd, mất một node indexer và khôi phục snapshot chưa được thử. Hãy coi chúng là **beta** và thử trong môi trường lab trước. Rất mong nhận được kết quả lab qua issue và pull request.
@@ -577,7 +582,8 @@ Một báo cáo triển khai mẫu nằm trong [docs/sample-report/](docs/sample
 
 ## Lộ trình và giới hạn đã biết
 
-- Hỗ trợ Wazuh 5.0 (đường dẫn cài đặt mới, không còn Filebeat). Bản phát hành này nhắm tới nhánh 4.14 đang được duy trì.
+- Wazuh 5: manager có sẵn (brownfield), cloud-logs và việc tự nối IRIS, MISP, Shuffle (hiện chỉ có ở 4.14, trên 5.0 làm tay); danh sách manager dự phòng cho agent (agent Wazuh 5 chỉ nối một manager); chạy cụm Wazuh 5 trên VM thật (mới thử bằng image chính thức).
+- Máy Dependency-Track 4.x: tự chuyển lên 5.x (công cụ chuyển đổi của nó không đọc được database H2 nhúng).
 - Hỗ trợ RHEL/Rocky; mirror cho môi trường không có internet.
 - CI trên VM thật (Vagrant hoặc cloud) cho mọi role.
 - Node cluster-manager riêng cho indexer và phân tầng hot/warm cho `large`.

@@ -154,6 +154,17 @@ def spofs(d: dict) -> list[dict]:
     return out
 
 
+# What a Wazuh 5 cluster does differently, shown when the core stage is checked
+WAZUH5_NOTES = [
+    "Wazuh 5.0: managers, indexers and dashboards need Ubuntu 24.04 or 26.04 (the Wazuh 5 installer supports no "
+    "other system this installer uses); agents run on Ubuntu 20.04 to 26.04 and Debian 10 to 13",
+    "Wazuh 5.0: each agent connects to one manager (Wazuh 5 agents have no list of managers to fail over to); the "
+    "Kafka log path is not affected, any healthy manager reads the queue",
+    "Wazuh 5.0: rules are Sigma rules kept in the indexer; the installer's own rules for Falco, OpenCanary and MISP "
+    "IOCs are Wazuh 4 rules and are not installed (their events are still indexed)",
+]
+
+
 def vip_warnings(d: dict) -> list[str]:
     """Roles with several machines but one address used from outside: without a floating address, devices and
     people keep using the first machine and the others only take over if someone changes the address."""
@@ -196,7 +207,13 @@ def validate(d: dict, stage: str) -> tuple[list[str], list[str]]:
     if errs:
         return errs, warns
     c = lambda r: count(d, r)  # noqa: E731
+    w5 = str(d.get("wazuh_major") or "4.14").startswith("5")
     if stage == "core":
+        if w5:
+            warns += WAZUH5_NOTES
+        if external(d, "wazuh") and w5:
+            errs.append("Existing Wazuh 5 managers are not supported yet: the queue consumer adds a log reader to a "
+                        "Wazuh 4 manager. Install the Wazuh 5 cluster with the installer, or set wazuh_major to 4.14")
         if external(d, "wazuh"):
             errs += _existing_problems(d, "wazuh")
             warns.append("The queue consumer must be installed on each of your Wazuh managers (role "
@@ -238,6 +255,9 @@ def validate(d: dict, stage: str) -> tuple[list[str], list[str]]:
                          "can be set in the options, it is not protected against deletion)")
         if d["tier"] in ("lab", "small") and not external(d, "kafka"):
             warns.append("Kafka, the forwarders and SeaweedFS can share the same 3 machines at this size")
+        if w5 and d.get("log_path") == "direct":
+            errs.append("Wazuh 5 managers have no syslog listener: log_path 'direct' (forwarder to manager) cannot work. "
+                        "Use log_path auto or kafka, so every log goes through the queue")
     elif stage == "ha":
         warns += vip_warnings(d)
         if count(d, "openbao") == 2:
@@ -268,6 +288,15 @@ def validate(d: dict, stage: str) -> tuple[list[str], list[str]]:
         for comp, meta in EXISTING.items():
             if meta["stage"] == "modules" and external(d, comp):
                 errs += _existing_problems(d, comp)
+        if w5:
+            if has(d, "cloud-logs") or "cloud-logs" in d.get("host_roles", []):
+                errs.append("Cloud log sources (cloud-logs) use modules that a Wazuh 5 manager no longer runs: remove "
+                            "the role or set wazuh_major to 4.14")
+            manual = [ROLE_BY_ID[r]["label"] for r in ("dfir-iris", "misp", "shuffle") if has(d, r)]
+            if manual:
+                warns.append(f"With Wazuh 5 the installer does not wire {', '.join(manual)} into Wazuh (Wazuh 5 replaced "
+                             "integration scripts and CDB lists with alerting monitors and its content manager): the "
+                             "report lists the manual steps")
         for role in module_roles():
             if c(role) and role in NEEDS_YOU:
                 warns.append(f"{ROLE_BY_ID[role]['label']} needs {NEEDS_YOU[role]}")

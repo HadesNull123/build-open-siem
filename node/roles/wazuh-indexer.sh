@@ -18,8 +18,42 @@ s_install() {
     pkg_installed wazuh-indexer && extra+=(-o)   # previous install was interrupted: overwrite
     (cd "$W_DIR" && bash wazuh-install.sh --wazuh-indexer "$name" $(wazuh_flags) "${extra[@]}")
   fi
+  if wazuh5; then w5_setup_files; svc_start wazuh-indexer; wait_port 9200 300; fi
   set_heap
   kv_put "wazuh/indexer/$name/installed" "$(date -u +%FT%TZ)"
+}
+
+# Wazuh 5: templates and retention come from the setup plugin's files, the same on every indexer (lib/wazuh5-setup.py)
+W5_SETUP=/etc/wazuh-indexer/wazuh-indexer-setup
+w5_setup_files() {
+  local days n shards
+  days="$(plan_opt hot_retention_days)"; days="${days:-90}"
+  n="$(planned_count wazuh-indexer)"; shards=$(( (n + 1) / 2 )); (( shards < 1 )) && shards=1
+  [[ -d "$W5_SETUP" ]] || die "$W5_SETUP is missing: this Wazuh indexer has no setup plugin configuration"
+  python3 "$SIEM_HOME/bundle/lib/wazuh5-setup.py" "$W5_SETUP" "$days" "$shards"
+  chown -R root:wazuh-indexer "$W5_SETUP" 2>/dev/null || true
+  chmod 640 "$W5_SETUP"/*.yml "$W5_SETUP"/*.json
+  note "Wazuh 5 retention: events and findings kept ${days} days after their daily index rolls over, ${shards} primary shard(s)"
+}
+
+# Wazuh 5 drops by default every event that no enabled integration decodes ("unclassified"). Lines from the queue
+# can come from any device, so the installer keeps them: they are indexed in wazuh-events-v5-unclassified.
+w5_keep_unclassified() {
+  local end=$((SECONDS + 900)) out=""
+  while ((SECONDS < end)); do
+    out="$(idx_api PUT /_plugins/_content_manager/policy/standard \
+      '{"resource":{"enabled":true,"index_unclassified_events":true,"index_discarded_events":false}}' 2>&1)" \
+      && grep -q '"status":200' <<<"$out" && return 0
+    sleep 20   # the content manager loads its content after the cluster starts
+  done
+  die "Could not set index_unclassified_events on the Wazuh 5 standard policy: $out"
+}
+w5_retention_ok() {
+  idx_api GET /_plugins/_ism/policies/stream-events-policy \
+    | python3 -c 'import json,sys
+p=json.load(sys.stdin)["policy"]
+t=[c for s in p["states"] for x in s.get("transitions",[]) for c in [x.get("conditions",{})]]
+sys.exit(0 if {"min_rollover_age": sys.argv[1] + "d"} in t else 1)' "$(plan_opt hot_retention_days)"
 }
 
 # JVM heap: half of the RAM, at most 31 GB (above about 32 GB the JVM loses compressed object pointers), at least 1 GB
@@ -73,6 +107,12 @@ s_start_cluster() {
 #   cluster has 2 or more indexers (the cluster survives the loss of one node), 0 on a single node.
 s_policies() {
   [[ "$(role_ordinal wazuh-indexer)" == 1 ]] || { echo "Policies are set by indexer-1"; return 0; }
+  if wazuh5; then
+    # Wazuh 5: templates and retention come from the setup files (w5_setup_files); only the event policy is set here
+    w5_keep_unclassified
+    note "Wazuh 5: events that no integration decodes are kept (wazuh-events-v5-unclassified)"
+    return 0
+  fi
   local days n rep
   days="$(plan_opt hot_retention_days)"; days="${days:-90}"
   n="$(planned_count wazuh-indexer)"; rep=$(( n >= 2 ? 1 : 0 ))
@@ -220,7 +260,9 @@ role_health() {
     hc "Anomaly Detection plugin loaded" bash -c "/usr/share/wazuh-indexer/bin/opensearch-plugin list | grep -q anomaly-detection"
   fi
   hc "disk of /var/lib/wazuh-indexer below $(plan_opt disk_alert_percent)%" disk_ok
-  if [[ "$(role_ordinal wazuh-indexer)" == 1 ]]; then
+  if wazuh5; then
+    hc "Wazuh 5 events kept $(plan_opt hot_retention_days) days after rollover (stream-events-policy)" w5_retention_ok
+  elif [[ "$(role_ordinal wazuh-indexer)" == 1 ]]; then
     hc "ISM retention policy siem-retention present" idx_api GET /_plugins/_ism/policies/siem-retention
   fi
   hc "indexer cluster green with $n nodes" bash -c "

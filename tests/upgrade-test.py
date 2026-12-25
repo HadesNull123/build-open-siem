@@ -5,7 +5,7 @@ The older release is initialised (siemctl init) and nodes register and report wi
 current code opens the same data directory with the same vault passphrase and must: unlock the vault, keep
 the nodes, their tokens and their progress, accept their next reports, accept a new node, serve the web API
 and the topology, and keep every secret readable.
-Usage: python3 tests/upgrade-test.py /path/to/old/checkout   (for example a git worktree of 13f75aa)
+Usage: python3 tests/upgrade-test.py /path/to/old/checkout   (for example a git worktree of the previous release tag)
 """
 import base64
 import json
@@ -48,7 +48,7 @@ data, pp, install_pw = sys.argv[1:4]
 app = create_app(Path(data), background=False, passphrase=pp)
 c = TestClient(app, base_url="https://testserver")
 out = []
-for i, role in enumerate(["wazuh-indexer", "opencanary"]):
+for i, role in enumerate(["wazuh-indexer", "kafka"]):
     r = c.post("/api/v1/register", json={"hostname": f"old-{i}", "ip": f"10.8.0.{i + 10}", "roles": [role]},
                headers={"X-Install-Token": install_pw})
     j = r.json()
@@ -92,13 +92,18 @@ for n in nodes:
     r2 = c.post(f"/api/v1/nodes/{n['node_id']}/health", json={"role": n["role"], "checks": [{"name": "up", "ok": True}]}, headers=nh)
     check(f"node {n['role']} keeps its token and reports to the new code", r1.status_code == 200 and r2.status_code == 200,
           f"{r1.status_code} {r2.status_code}")
-r = c.get("/api/v1/kv/opencanary/old-fact", headers={"Authorization": "Bearer " + nodes[1]["token"], "X-Node-Id": nodes[1]["node_id"]})
+r = c.get("/api/v1/kv/kafka/old-fact", headers={"Authorization": "Bearer " + nodes[1]["token"], "X-Node-Id": nodes[1]["node_id"]})
 check("facts published before the upgrade are kept", r.status_code == 200 and "kept" in r.text, r.text[:120])
-r = c.post("/api/v1/register", json={"hostname": "new-0", "ip": "10.8.0.30", "roles": ["opencanary"]},
+r = c.post("/api/v1/register", json={"hostname": "new-0", "ip": "10.8.0.30", "roles": ["kafka"]},
            headers={"X-Install-Token": install_pw})
 check("a new node registers after the upgrade", r.status_code == 200, r.text[:200])
 check("topology served for an older plan", c.get("/ui/api/topology", headers=admin).status_code == 200)
 check("tools catalogue served", c.get("/ui/api/catalogue", headers=admin).status_code == 200)
+o = c.get("/ui/api/design/options", headers=admin).json()
+check("an older cluster stays on Wazuh 4.14 and cannot be switched once a Wazuh node registered",
+      o.get("wazuh_major") == "4.14" and o.get("wazuh_major_locked") is True, str({k: o.get(k) for k in ("wazuh_major", "wazuh_major_locked")}))
+r = c.post("/ui/api/design/options", headers=admin, json={"wazuh_major": "5.0"})
+check("switching that cluster to Wazuh 5.0 is refused", r.status_code == 409, f"{r.status_code} {r.text[:120]}")
 db = DB(data / "state.db")
 names = [s["name"] for s in db.q("SELECT name FROM secrets")]
 readable = all(app.state.db.secret_get(n) is not None for n in names) if hasattr(app.state, "db") else False

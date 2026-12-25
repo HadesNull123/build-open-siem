@@ -3,6 +3,46 @@
 All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses [Semantic Versioning](https://semver.org/).
 
+## [0.5.0] - 2026-12-25
+
+### Added
+- Wazuh 5.0, chosen per cluster with the new option `wazuh_major` ("4.14", the default, or "5.0"): the **Wazuh
+  version** card in the first stage of the wizard, `siemctl init --wazuh-major`, `siemctl design option wazuh_major=5.0`.
+  It is fixed once a Wazuh machine registers (Wazuh has no in-place upgrade from 4 to 5). With 5.0:
+  - the Wazuh 5 installation assistant (`wazuh-install-5.0.0.sh`, `config.yml` with a `manager` section, `-id`),
+    passwords read from its `credentials.env`; Ubuntu 24.04 or 26.04 required for indexers, managers and dashboards;
+  - agents enroll with a token over HTTPS 1517: the master mints one token per manager (`wazuh5_token_days`, 30 by
+    default), kept encrypted in the vault, writable only by a manager; 1514 and 1515 are turned off and the firewall
+    plans open only 1517 (no 514);
+  - every manager runs a local Wazuh 5 agent that reads the queue spool (Wazuh 5 managers have no log reader) and
+    monitors the manager machine; `logcollector.queue_size` and a 16 MB send batch, measured with the official images;
+  - the indexer's events and findings streams roll over daily and are deleted `hot_retention_days` later, with their
+    primary shards spread over the indexers (setup-plugin files, `lib/wazuh5-setup.py`), and lines that no Wazuh
+    integration decodes are kept (`index_unclassified_events`) instead of dropped;
+  - health checks for 1517, closed 1514/1515/514, the API user `wazuh-internal-client`, the local agent, the cluster
+    size, and an end-to-end event searched by `user.name` in `wazuh-events-v5-*`;
+  - refused or manual where Wazuh 5 cannot do it yet: cloud-logs and `log_path` direct are refused, existing Wazuh 5
+    managers are refused, DFIR-IRIS, MISP and Shuffle are listed as manual integrations, the installer's Wazuh 4
+    rules are not installed.
+- tests/wazuh5-test.py (53 checks, includes the real 5.0 assistant generating certificates from the server's
+  `config.yml`), tests/wazuh5-images-check.sh (17 checks with the official 5.0.0 indexer, manager and agent images),
+  tests/module-upgrade-test.sh (19 checks: real upgrades with the official images).
+- tests/upgrade-test.py checks that a 0.4.1 cluster stays on Wazuh 4.14 and refuses a switch to 5.0, and registers a
+  Kafka node in place of OpenCanary, which the default small plan no longer includes (14 checks).
+- User guides (English, Vietnamese): section 13, Wazuh 4.14 or Wazuh 5.0, with what changes, measurements and how to
+  move a 4.14 cluster to 5.0.
+
+### Changed
+- GLPI 12.0.3 (from 11.0.14). `--refresh` moves a machine: the image updates the database and the step waits for
+  `db:is_up_to_date`; tested 11 to 12 with an asset kept.
+- Dependency-Track 5.2.3 (from 4.14.8) for new machines, with its own PostgreSQL and the database password in the
+  stack's `.env`. Machines installed with 4.x stay on 4.14.8 with a warning: version 5 needs PostgreSQL and its
+  migration tool cannot read the embedded H2 database.
+- Oxidized 1.0.0 (from 0.38.1); the configuration file and device list are kept on `--refresh`.
+- Harbor 2.16.0 (from 2.15.5); its offline installer now has an `-amd64` suffix (both names are tried). `--refresh`
+  keeps the old installer directory and a copy of the database files before it upgrades.
+- The end-to-end test line is chosen by the cluster's Wazuh version (`e2e_msg` in lib/common.sh).
+
 ## [0.4.1] - 2026-12-24
 
 ### Security

@@ -16,6 +16,7 @@ OSSEC=/var/ossec
 my_sources() { json_get "$SIEM_ETC/node.json" "','.join(x for x in d.get('sources', []) if not x.startswith(('syslog','http','kafka')))"; }
 
 s_check() {
+  cluster_wazuh5 && die "Cloud log sources use manager modules (wodles) that Wazuh 5 no longer runs: cloud-logs needs a Wazuh 4.14 cluster"
   [[ "$(role_ordinal wazuh-server)" == 1 ]] || die "cloud-logs must run on the first Wazuh manager (wazuh-1)"
   test -x "$OSSEC/bin/wazuh-control" || die "Wazuh manager not installed on this machine"
 }

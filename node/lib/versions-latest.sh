@@ -9,7 +9,7 @@
 # the same machine reuses the same versions instead of jumping versions half way. A component whose latest
 # release cannot be looked up keeps its pinned version, with a warning.
 #
-# Wazuh stays on the 4.14 branch: Wazuh 5.0 changes the installation layout (no Filebeat, new paths)
+# Wazuh stays on the pinned release of the cluster's branch (plan option wazuh_major: 4.14 or 5.0)
 # and is not supported by this installer yet.
 # shellcheck disable=SC2034
 
@@ -108,7 +108,8 @@ resolve_latest_versions() {
   _latest_set "Harbor" "$HARBOR_VERSION" "${t#v}"
   if [[ -n "$t" ]]; then
     HARBOR_VERSION="${t#v}"
-    HARBOR_URL="https://github.com/goharbor/harbor/releases/download/v${HARBOR_VERSION}/harbor-offline-installer-v${HARBOR_VERSION}.tgz"
+    # 2.16 and later name the offline installer with an -amd64 suffix (the harbor role also tries the other name)
+    HARBOR_URL="https://github.com/goharbor/harbor/releases/download/v${HARBOR_VERSION}/harbor-offline-installer-v${HARBOR_VERSION}-amd64.tgz"
   fi
 
   t="$(gh_latest_tag vmware-tanzu/velero-plugin-for-aws || true)"
@@ -134,7 +135,7 @@ resolve_latest_versions() {
     [[ -n "$t" ]] && printf -v "$var" '%s' "$t"
   done
 
-  _LATEST_LINES+=("Wazuh kept on the $WAZUH_MAJOR branch (5.x changes the installation layout and is not supported yet)")
+  _LATEST_LINES+=("Wazuh stays on the pinned release of the branch the cluster runs (plan option wazuh_major)")
   _LATEST_SUMMARY="$(printf '%s; ' "${_LATEST_LINES[@]}")"
 
   # Save the result so a re-run uses exactly these versions

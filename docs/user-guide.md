@@ -18,6 +18,7 @@ install, and upgrading the installer. The [README](../README.md) explains the de
 - [10. Ports and networks](#10-ports-and-networks)
 - [11. Security checklist](#11-security-checklist)
 - [12. Troubleshooting](#12-troubleshooting)
+- [13. Wazuh 4.14 or Wazuh 5.0](#13-wazuh-414-or-wazuh-50)
 
 ## 1. Before you start
 
@@ -74,7 +75,8 @@ After a reboot of the bootstrap machine, unlock the server again: `sudo ./instal
 Sign in to the console and open **Setup wizard**. Work through the four stages in order; each stage locks before the
 next one opens.
 
-1. **Wazuh core**: indexers (1, or 3 or more), managers, dashboards. Answer "I already have Wazuh" if you do.
+1. **Wazuh core**: the Wazuh version (4.14, the default, or 5.0: read section 13 first), indexers (1, or 3 or
+   more), managers, dashboards. Answer "I already have Wazuh" if you do (Wazuh 4 only).
 2. **Log queue and archive**: Kafka brokers (1 for a lab, 3 or more otherwise), forwarders, SeaweedFS nodes (1, or 3
    or more); or your existing Kafka and S3.
 3. **High availability**: every single point of failure that remains. Add a machine in an earlier stage, or accept it.
@@ -295,7 +297,8 @@ Kafka "Adding a broker", SeaweedFS and OpenBao Raft join. The restored server re
 ### Compatibility notes
 
 - **Wazuh**: new agents follow the managers' version (step 2). New modules talk to Wazuh through the manager API,
-  syslog and integrations, which are stable within Wazuh 4.x. Wazuh 5 is not supported yet.
+  syslog and integrations, which are stable within one major version. A cluster stays on the Wazuh branch it was
+  installed with (4.14 or 5.0); section 13 explains how to move from 4 to 5.
 - **Kafka**: new forwarders are Kafka clients; Kafka keeps clients and brokers of different versions compatible, so a
   broker you upgraded keeps working with them.
 - **Other upgraded components** (OpenBao, Keycloak, SeaweedFS...) are only reached through their APIs, which the new
@@ -326,6 +329,17 @@ in place of 0.64.0, which loses lines in a burst; on the machines with a Docker-
 `DOCKER-USER` rules and the Docker daemon settings that 0.4.0 left out. Velociraptor and Keycloak are new versions:
 re-run their roles with `--refresh --force` on their machines.
 
+From 0.4.1 to 0.5.0, run `--refresh` on the module machines you want to move to the new module versions:
+
+| Module | 0.4.1 | 0.5.0 | What `--refresh` does |
+|---|---|---|---|
+| GLPI | 11.0.14 | 12.0.3 | Pulls the new image; GLPI updates its database itself on start, and the step waits until `db:is_up_to_date` passes. Make a database dump first. |
+| Oxidized | 0.38.1 | 1.0.0 | Pulls the new image; the configuration file and the device list stay as they are. |
+| Harbor | 2.15.5 | 2.16.0 | Stops Harbor, keeps the old installer directory and a copy of `/data/database` next to it (`/opt/siem/harbor.bak-...`), unpacks 2.16, writes `harbor.yml` again and runs its installer, which migrates the database. |
+| Dependency-Track | 4.14.8 | 5.2.3 | A new machine gets 5.2.3 with its own PostgreSQL. A machine installed with 4.x **stays on 4.14.8** with a warning: version 5 needs PostgreSQL and its migration tool cannot read the embedded H2 database of 4.x. To move it, export your projects' SBOMs, install a new Dependency-Track machine, import them, then remove the old one. |
+
+Wazuh is not changed by this release: a 4.14 cluster stays on 4.14 (section 13).
+
 Components themselves (Wazuh, Kafka, OpenBao...) are upgraded with their own procedures, as for any installation of
 them. The pinned versions of each release are in `node/versions.env`.
 
@@ -338,7 +352,7 @@ health check "ports listening on the network that no planned role uses" reports 
 | Class | Allowed from | Ports |
 |---|---|---|
 | Cluster | `cluster_cidr` (else `trusted_cidr`) | indexer 9200, 9300; manager cluster 1516 and API 55000; Kafka 9092, 9093; OpenBao 8200, 8201; SeaweedFS 8333, 8380, 8388, 9333, 18380, 18388, 19333; Vector metrics 9598; node_exporter 9100; Shuffle backend 5001 |
-| Intake | `trusted_cidr` | agents 1514, 1515; syslog TLS 6514; plain syslog 5514; HTTP logs 8088; manager syslog 514 (only without the queue); honeypot and DNS ports; Velociraptor clients 8000; GoPhish landing pages 8091 |
+| Intake | `trusted_cidr` | agents 1514, 1515 (Wazuh 4) or 1517 (Wazuh 5); syslog TLS 6514; plain syslog 5514; HTTP logs 8088; manager syslog 514 (only without the queue); honeypot and DNS ports; Velociraptor clients 8000; GoPhish landing pages 8091 |
 | Admin | `admin_cidr` (else `trusted_cidr`) | web UIs and admin APIs: dashboard 443, Grafana 3000, Keycloak 8443, Velociraptor GUI 8889, Shuffle 3001/3443, MISP, IRIS and the other module UIs |
 | Local only | never opened | Prometheus 9090, Keycloak management 9000, Velociraptor API 8001 |
 | SSH | `admin_cidr`, `cluster_cidr`, the bootstrap server and the sessions open during the install; from anywhere when `admin_cidr` is empty | the SSH port in use |
@@ -374,3 +388,59 @@ Before going to production:
 
 Logs: `/var/log/siem-installer/<role>.log` on the machine, the event log in the console, `docker logs siem-bootstrap`
 on the bootstrap machine.
+
+## 13. Wazuh 4.14 or Wazuh 5.0
+
+The Wazuh version is chosen once, before the first Wazuh machine registers: the **Wazuh version** card in the first
+stage of the wizard, `install-bootstrap.sh` with a plan whose options hold `"wazuh_major": "5.0"`, `siemctl init
+--wazuh-major 5.0`, or `siemctl design option wazuh_major=5.0`. The default is 4.14. Once a Wazuh machine has
+registered the choice is fixed: Wazuh has no in-place upgrade from 4 to 5.
+
+### What changes with Wazuh 5.0
+
+| | Wazuh 4.14 | Wazuh 5.0 |
+|---|---|---|
+| Systems for indexers, managers, dashboards | Ubuntu 22.04, 24.04, Debian 12 | **Ubuntu 24.04 or 26.04** (the Wazuh 5 installer supports no other system this installer uses; `wazuh_ignore_checks` lets a lab go on) |
+| Agent ports | 1514 (events), 1515 (enrollment with a password) | **1517** (HTTPS, enrollment with a token); 1514 and 1515 are closed |
+| Agent enrollment | one password for every agent | the master manager makes one token per manager, valid `wazuh5_token_days` (30 by default), kept encrypted in the bootstrap server's vault; only a manager may write it. `install.sh --refresh` on wazuh-1 makes new tokens |
+| Manager failover for an agent | every agent knows every manager | each agent talks to one manager (spread over the managers per host). The queue path is not affected: any healthy manager reads Kafka |
+| How queued logs reach Wazuh | the manager's logcollector reads the spool | a Wazuh 5 agent on each manager machine reads the spool (Wazuh 5 managers have no log reader); it also monitors the manager machine |
+| Storage | daily `wazuh-alerts-*` indices, ISM policy `siem-retention` | `wazuh-events-v5-*` and `wazuh-findings-v5-*` data streams; the installer sets them to roll over daily and be deleted `hot_retention_days` after that, spreads their primary shards over the indexers, and keeps lines that no Wazuh integration decodes (`wazuh-events-v5-unclassified`) instead of dropping them |
+| Rules | Wazuh XML rules, plus the installer's rules for Falco, OpenCanary and MISP IOCs | Sigma rules in the indexer; the installer's Wazuh 4 rules are not installed (the events are still indexed) |
+| DFIR-IRIS, MISP, Shuffle | wired automatically | listed as manual integrations: create an alerting monitor on `wazuh-findings-v5-*` with a webhook channel in the dashboard |
+| cloud-logs (AWS, Azure, GCP, Microsoft 365, GitHub) | on the master manager | **refused**: Wazuh 5 managers no longer run these modules |
+| log_path `direct`, existing Wazuh managers (brownfield) | supported | **refused**: Wazuh 5 has no syslog listener; the queue consumer is for Wazuh 4 managers |
+
+The end-to-end check of a Wazuh 5 cluster sends an SSH login failure whose user name is a random marker
+(`siem-e2e-...`, from the documentation address 192.0.2.10) and looks for it in `wazuh-events-v5-*` by `user.name`:
+Wazuh 5 stores the raw line but does not index it, so only decoded fields can be searched.
+
+### Measured with the official 5.0.0 images
+
+`tests/wazuh5-images-check.sh` and the manual runs behind it (indexer, manager and agent images, the installer's own
+helpers):
+
+- 20,000 lines at 4,000 lines per second through the spool and the local agent: 20,000 indexed; 99,000 at 4,500/s:
+  99,000. With the agent's default queue (1,024 lines) a burst lost 15,722 of 20,000 lines, so the installer sets
+  `logcollector.queue_size`.
+- Indexer paused for 60 to 120 seconds while lines arrive: nothing lost.
+- Manager restarted while lines arrive: lines are lost (57,131 of 60,000 kept with the installer's 16 MB send batch,
+  40,865 with the default 1 MB). Restart Wazuh 5 managers when the queue lag is low, as with 4.14; the raw archive
+  keeps every line.
+
+### Moving a 4.14 cluster to Wazuh 5
+
+Wazuh supports only a new 5.0 deployment next to the old one, then a migration (Wazuh's migration guide and its
+`wazuh-migrate` tool). With this installer:
+
+1. Start a bootstrap server for the new cluster with `wazuh_major` 5.0, and install new indexers, managers and
+   dashboards on Ubuntu 24.04 or 26.04. Keep the 4.14 cluster running.
+2. Give the new cluster its own queue and forwarders, and move the log sources to the new forwarders (or to
+   `intake_vip`) one group at a time. Two clusters reading one Kafka topic with the same consumer group would split
+   the lines between them.
+3. Move the agents: Wazuh 4.14 agents can talk to a 5.0 manager with limited features only, so install Wazuh 5 agents
+   (the `wazuh-agent` role of the new cluster, or `--refresh` from the new bootstrap server).
+4. Rebuild what Wazuh 5 does not carry over: custom rules (rewritten as Sigma rules), integrations (alerting
+   monitors), cloud modules, dashboards and saved searches.
+5. Remove the 4.14 cluster once every agent and source is on the new one. Old alerts can be kept read-only through a
+   snapshot of the 4.14 indexer (Wazuh's migration guide).

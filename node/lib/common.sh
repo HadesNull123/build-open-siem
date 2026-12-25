@@ -477,3 +477,16 @@ hc_int() {
 }
 # Random marker used to tag end-to-end test events
 e2e_nonce() { echo "SIEME2E$(od -An -N6 -tx1 /dev/urandom | tr -d ' \n')"; }
+# The cluster runs Wazuh 5 (plan option wazuh_major)
+cluster_wazuh5() { [[ "$(json_get "$SIEM_ETC/node.json" "str(d['options'].get('wazuh_major') or '4.14')")" == 5* ]]; }
+# e2e_msg NONCE SOURCE: the syslog message (after "<date> <host> ") of an end-to-end test event. Wazuh 4: matched by
+# the installer's rule 100900. Wazuh 5 keeps only what its decoders understand searchable (the raw line is stored but
+# not indexed), so the event is an SSH login failure whose user name is the nonce: decoded by the standard
+# system-auth integration, found by user.name. 192.0.2.10 is a documentation address (RFC 5737).
+e2e_msg() {
+  if cluster_wazuh5; then
+    printf 'sshd[4242]: Invalid user siem-e2e-%s from 192.0.2.10 port 4242' "$1"
+  else
+    printf 'siem-e2e: SIEM-E2E-TEST nonce=%s source=%s' "$1" "$2"
+  fi
+}

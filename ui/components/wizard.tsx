@@ -155,6 +155,7 @@ function CountsStage({ d, st, labels, isAdmin, call, tierPicker }: any) {
             </div>
           </CardContent>
         </Card>
+        {st.id === "core" ? <WazuhVersionCard isAdmin={isAdmin} stageLocked={locked} onSaved={() => call("/ui/api/design", undefined, "GET")} /> : null}
         {st.existing.map((c: any) => <Existing key={c.id} comp={c} d={d} locked={locked} call={call} />)}
       </div>
       <Card className="h-fit"><CardHeader><CardTitle className="text-base">Checks</CardTitle></CardHeader><CardContent><Problems st={st} /></CardContent></Card>
@@ -252,6 +253,53 @@ function HaStage({ d, st, isAdmin, call }: any) {
       </div>
       <NetworkPanel isAdmin={isAdmin} onSaved={() => call("/ui/api/design", undefined, "GET")} />
     </div>
+  );
+}
+
+const WAZUH_CHOICES = [
+  { id: "4.14", title: "Wazuh 4.14", about: "The tested default: every integration of this installer, agents fail over between managers." },
+  { id: "5.0", title: "Wazuh 5.0", about: "New engine and Sigma rules. Ubuntu 24.04 or 26.04 for the core; IRIS, MISP and Shuffle are wired by hand; no cloud-logs." },
+];
+
+// Wazuh branch of the cluster (option wazuh_major): fixed once a Wazuh machine has registered
+function WazuhVersionCard({ isAdmin, stageLocked, onSaved }: { isAdmin: boolean; stageLocked: boolean; onSaved: () => void }) {
+  const [cur, setCur] = React.useState("4.14");
+  const [fixed, setFixed] = React.useState(false);
+  const [msg, setMsg] = React.useState<{ ok: boolean; text: string } | null>(null);
+  const [busy, setBusy] = React.useState(false);
+  React.useEffect(() => {
+    api("/ui/api/design/options").then((r: any) => { setCur(r.wazuh_major || "4.14"); setFixed(!!r.wazuh_major_locked); }).catch(() => {});
+  }, []);
+  const disabled = !isAdmin || stageLocked || fixed || busy;
+  async function pick(id: string) {
+    if (id === cur) return;
+    setBusy(true); setMsg(null);
+    try {
+      const r: any = await api("/ui/api/design/options", "POST", { wazuh_major: id });
+      setCur(r.wazuh_major || id); setMsg({ ok: true, text: `Wazuh ${r.wazuh_major || id} selected.` }); onSaved();
+    } catch (e: any) { setMsg({ ok: false, text: e.message }); } finally { setBusy(false); }
+  }
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle className="text-base">Wazuh version</CardTitle>
+        <CardDescription>{fixed ? "Fixed: Wazuh machines are already registered, and Wazuh has no in-place change between 4 and 5."
+          : "Chosen once, before the first Wazuh machine registers."}</CardDescription>
+      </CardHeader>
+      <CardContent className="space-y-3">
+        <div className="grid gap-3 sm:grid-cols-2" role="radiogroup" aria-label="Wazuh version">
+          {WAZUH_CHOICES.map((c) => (
+            <button key={c.id} id={`wazuh-${c.id}`} role="radio" aria-checked={cur === c.id} disabled={disabled} onClick={() => pick(c.id)}
+              className={cn("rounded-lg border p-3 text-left transition-colors", cur === c.id ? "border-primary ring-2 ring-primary/30" : "hover:bg-accent/40",
+                disabled && "cursor-not-allowed opacity-80")}>
+              <div className="flex items-center justify-between gap-2"><span className="font-medium">{c.title}</span>
+                {cur === c.id ? <Badge variant="info">selected</Badge> : c.id === "4.14" ? <Badge variant="secondary">default</Badge> : null}</div>
+              <p className="mt-1 text-xs text-muted-foreground">{c.about}</p>
+            </button>))}
+        </div>
+        {msg ? <div className={cn("text-sm", msg.ok ? "text-success" : "text-destructive")}>{msg.text}</div> : null}
+      </CardContent>
+    </Card>
   );
 }
 

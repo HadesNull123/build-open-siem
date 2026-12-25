@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 # Oxidized (Apache 2.0): scheduled backup of network device configuration (switches, routers, firewalls), change tracking.
 # Device list: /opt/siem/oxidized/config/router.db (name:model:IP:user:password). UI/API on port 8899.
+# --refresh writes the compose file again with OXIDIZED_IMAGE (the config file is kept as it is).
 # shellcheck disable=SC2034
 STEPS=(docker files start)
+REFRESH_STEPS=(files start)
 D=/opt/siem/oxidized
 s_docker() { install_docker; }
 s_files() {

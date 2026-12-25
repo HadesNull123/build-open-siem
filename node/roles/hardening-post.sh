@@ -24,7 +24,10 @@ s_permissions() {
   perm 750 root:vector /etc/vector; perm 640 root:vector /etc/vector/vector.yaml
   perm 600 root:root /etc/default/vector /etc/default/vector.s3 /etc/siem-prowler.env /etc/warpgate.yaml
   perm 700 root:root /etc/velociraptor; perm 600 root:root /etc/velociraptor/server.config.yaml
-  perm 750 root:wazuh /var/ossec/etc; perm 640 root:wazuh /var/ossec/etc/authd.pass /var/ossec/etc/ossec.conf
+  # Wazuh 4 only: a Wazuh 5 agent writes its trust anchor and keys in /var/ossec/etc itself (owner wazuh)
+  if ! cluster_wazuh5; then
+    perm 750 root:wazuh /var/ossec/etc; perm 640 root:wazuh /var/ossec/etc/authd.pass /var/ossec/etc/ossec.conf
+  fi
   perm 700 root:root "$SIEM_HOME/wazuh"; perm 600 root:root "$SIEM_HOME/wazuh/wazuh-install-files.tar"
   local d
   for d in /opt/siem/*; do

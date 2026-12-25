@@ -353,7 +353,7 @@ s_vip() {
 
 emit_e2e() {
   local n; n="$(e2e_nonce)"
-  printf '<14>%s %s siem-e2e: SIEM-E2E-TEST nonce=%s source=vector\n' "$(date '+%b %e %H:%M:%S')" "$(hostname -s)" "$n" \
+  printf '<14>%s %s %s\n' "$(date '+%b %e %H:%M:%S')" "$(hostname -s)" "$(e2e_msg "$n" vector)" \
     | timeout 10 openssl s_client -quiet -connect 127.0.0.1:6514 -CAfile "$SIEM_TLS/ca.crt" \
         -cert "$SIEM_TLS/node.crt" -key "$SIEM_TLS/node.key" >/dev/null 2>&1 || true
   kv_put "e2e/log-pipeline/$(hostname -s)" "$n"

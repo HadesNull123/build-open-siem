@@ -99,7 +99,11 @@ def wazuh_api_creds(install_tar: Optional[bytes]) -> tuple[str, str, str]:
                 return f.read().decode() if f else ""
             except KeyError:
                 return ""
-        pw, ca = read("wazuh-passwords.txt"), read("root-ca.pem")
+        pw, ca, env = read("wazuh-passwords.txt"), read("root-ca.pem"), read("credentials.env")
+    # Wazuh 5's installation assistant keeps the passwords in credentials.env (user wazuh = WAZUH_MANAGER_API_PASSWORD)
+    m = re.search(r"^WAZUH_MANAGER_API_PASSWORD=(.+)$", env, re.M)
+    if m:
+        return "wazuh", m.group(1).strip().strip("'\""), ca
     pairs = re.findall(r"api_username:\s*'?([^'\s]+)'?\s*\n\s*api_password:\s*'?([^'\s]+)'?", pw)
     for u, p in pairs:
         if u == "wazuh":

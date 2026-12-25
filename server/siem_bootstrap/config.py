@@ -27,7 +27,7 @@ ROLES: list[dict] = [
     {"id": "wazuh-indexer", "title": "Wazuh indexer (log storage and search)", "name": "indexer-{n}",
      "ports": [9200, 9300], "check_ports": [9200]},
     {"id": "wazuh-server", "title": "Wazuh manager (decoders, rules, agent enrollment)", "name": "wazuh-{n}",
-     "ports": [514, 1514, 1515, 1516, 9598, 55000], "check_ports": [1514, 1515, 55000]},
+     "ports": [514, 1514, 1515, 1516, 1517, 9598, 55000], "check_ports": [1514, 1515, 55000]},
     {"id": "wazuh-dashboard", "title": "Wazuh dashboard (web UI)", "name": "dashboard-{n}",
      "ports": [443], "check_ports": [443]},
     {"id": "kafka", "title": "Kafka (log queue, KRaft, mutual TLS)", "name": "kafka-{n}",
@@ -194,7 +194,7 @@ WAZUH_ROLES = ["wazuh-indexer", "wazuh-server", "wazuh-dashboard"]
 LOCAL_PORTS = {9090, 9000, 8001}
 CLUSTER_PORTS = {9200, 9300, 1516, 55000, 9092, 9093, 8200, 8201, 9333, 19333, 8380, 18380, 8388, 18388, 8333,
                  9598, 9100, 5001}
-INTAKE_PORTS = {514, 1514, 1515, 6514, 5514, 8088}
+INTAKE_PORTS = {514, 1514, 1515, 1517, 6514, 5514, 8088}
 # Roles whose own ports all face the log sources or the users they protect (decoys, DNS, client frontends)
 ROLE_INTAKE: dict[str, Optional[set]] = {"opencanary": None, "canarytokens": None, "dns-rpz": None,
                                          "gophish": {8091}, "velociraptor": {8000}, "mail-security": None}
@@ -210,7 +210,7 @@ def port_classes(roles: list[str], opts: dict) -> dict[str, list[int]]:
         for p in ROLE_BY_ID[r]["ports"]:
             if p in LOCAL_PORTS:
                 continue
-            if p == 514 and r == "wazuh-server" and not manager_syslog_needed(opts):
+            if r == "wazuh-server" and p in wazuh_unused_ports(opts):
                 continue
             ri = ROLE_INTAKE.get(r, set())
             if p in CLUSTER_PORTS:
@@ -221,6 +221,25 @@ def port_classes(roles: list[str], opts: dict) -> dict[str, list[int]]:
                 cls["admin"].add(p)
     cls["cluster"].add(9100)   # node_exporter on every machine, scraped by Prometheus
     return {k: sorted(v) for k, v in cls.items()}
+
+
+def wazuh5(opts: dict) -> bool:
+    """The cluster runs Wazuh 5 (option wazuh_major "5.0"), chosen before any Wazuh machine is installed."""
+    return str(opts.get("wazuh_major") or "4.14").startswith("5")
+
+
+# Ports of the wazuh-server role that a manager does not open with these options. Wazuh 4: 1517 (no such listener)
+# and 514 unless logs reach the manager straight from forwarders. Wazuh 5: agents enroll and connect over HTTPS
+# on 1517 only; the installer turns the 4.x channel (1514) and enrollment port (1515) off, and there is no syslog
+# listener in Wazuh 5 at all.
+def wazuh_unused_ports(opts: dict) -> set[int]:
+    if wazuh5(opts):
+        return {514, 1514, 1515}
+    return {1517} | (set() if manager_syslog_needed(opts) else {514})
+
+
+def wazuh_check_ports(opts: dict) -> list[int]:
+    return [1517, 55000] if wazuh5(opts) else [1514, 1515, 55000]
 
 
 def manager_syslog_needed(opts: dict) -> bool:
@@ -286,6 +305,11 @@ DEFAULT_OPTIONS = {
     # Versions found on the running cluster (filled by 'siemctl restore', or set by hand): new machines added
     # later match them, so a Wazuh agent is never newer than the managers. Example: {"wazuh": "4.14.12"}
     "live_versions": {},
+    # Wazuh major version of a new cluster: "4.14" (default, the 4.x layout this installer has used since 0.1) or
+    # "5.0" (new layout: no Filebeat, no syslog listener on the manager, agents enroll with a token over 1517).
+    # Chosen before the first Wazuh machine registers; an installed cluster cannot switch (Wazuh 5 has no in-place
+    # upgrade from 4.x: see "Wazuh 5" in docs/user-guide.md).
+    "wazuh_major": "4.14",
     # Internal NTP servers; empty means the chrony defaults
     "ntp_servers": [],
     # Skip the Wazuh installer minimum hardware checks (labs only)

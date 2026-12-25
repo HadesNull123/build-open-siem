@@ -18,6 +18,7 @@ giải thích thiết kế; trang này nói cần làm gì.
 - [10. Cổng và dải mạng](#10-cổng-và-dải-mạng)
 - [11. Danh sách kiểm tra bảo mật](#11-danh-sách-kiểm-tra-bảo-mật)
 - [12. Xử lý sự cố](#12-xử-lý-sự-cố)
+- [13. Wazuh 4.14 hay Wazuh 5.0](#13-wazuh-414-hay-wazuh-50)
 
 ## 1. Trước khi bắt đầu
 
@@ -73,7 +74,8 @@ Sau khi khởi động lại máy bootstrap, mở khoá máy chủ lần nữa: 
 Đăng nhập console và mở **Setup wizard**. Làm lần lượt bốn giai đoạn; mỗi giai đoạn phải khoá xong thì giai đoạn sau mới
 mở.
 
-1. **Lõi Wazuh**: indexer (1, hoặc từ 3 trở lên), manager, dashboard. Chọn "I already have Wazuh" nếu bạn đã có Wazuh.
+1. **Lõi Wazuh**: phiên bản Wazuh (4.14, mặc định, hoặc 5.0: đọc mục 13 trước), indexer (1, hoặc từ 3 trở lên),
+   manager, dashboard. Chọn "I already have Wazuh" nếu bạn đã có Wazuh (chỉ Wazuh 4).
 2. **Hàng đợi log và lưu trữ**: broker Kafka (1 cho lab, còn lại từ 3 trở lên), forwarder, node SeaweedFS (1, hoặc từ 3
    trở lên); hoặc Kafka và S3 bạn đang có.
 3. **Tính sẵn sàng cao**: mọi điểm lỗi đơn còn lại. Thêm máy ở giai đoạn trước, hoặc chấp nhận nó.
@@ -292,7 +294,8 @@ chối các role này kèm thông báo nói rõ lý do.
 ### Lưu ý về tương thích
 
 - **Wazuh**: agent mới theo phiên bản của manager (bước 2). Các module mới làm việc với Wazuh qua API của manager,
-  syslog và các integration, vốn ổn định trong Wazuh 4.x. Wazuh 5 chưa được hỗ trợ.
+  syslog và các integration, vốn ổn định trong cùng một phiên bản chính. Một cụm giữ nguyên nhánh Wazuh lúc cài (4.14
+  hoặc 5.0); mục 13 nói cách chuyển từ 4 lên 5.
 - **Kafka**: forwarder mới là client của Kafka; Kafka giữ tương thích giữa client và broker khác phiên bản, nên broker
   bạn đã nâng cấp vẫn làm việc được với chúng.
 - **Các thành phần khác đã nâng cấp** (OpenBao, Keycloak, SeaweedFS...) chỉ được gọi qua API, và các module mới dùng API
@@ -323,6 +326,17 @@ Từ 0.4.0 lên 0.4.1, chạy `--refresh` trên mọi máy: trên forwarder, l�
 đặt Docker daemon mà 0.4.0 còn thiếu. Velociraptor và Keycloak có bản mới: chạy lại role của chúng bằng `--refresh --force`
 trên máy của chúng.
 
+Từ 0.4.1 lên 0.5.0, chạy `--refresh` trên các máy module bạn muốn chuyển sang phiên bản module mới:
+
+| Module | 0.4.1 | 0.5.0 | `--refresh` làm gì |
+|---|---|---|---|
+| GLPI | 11.0.14 | 12.0.3 | Kéo image mới; GLPI tự cập nhật database khi khởi động, bước này chờ tới khi `db:is_up_to_date` đạt. Hãy dump database trước. |
+| Oxidized | 0.38.1 | 1.0.0 | Kéo image mới; file cấu hình và danh sách thiết bị giữ nguyên. |
+| Harbor | 2.15.5 | 2.16.0 | Dừng Harbor, giữ thư mục bộ cài cũ và một bản sao `/data/database` bên cạnh (`/opt/siem/harbor.bak-...`), giải nén 2.16, ghi lại `harbor.yml` rồi chạy bộ cài của Harbor, bộ cài tự chuyển đổi database. |
+| Dependency-Track | 4.14.8 | 5.2.3 | Máy mới được cài 5.2.3 kèm PostgreSQL riêng. Máy đã cài bản 4.x **giữ nguyên 4.14.8** và có cảnh báo: bản 5 cần PostgreSQL và công cụ chuyển đổi của nó không đọc được database H2 nhúng của 4.x. Muốn chuyển, hãy xuất SBOM của các project, cài một máy Dependency-Track mới, nhập lại rồi gỡ máy cũ. |
+
+Bản này không thay đổi Wazuh: cụm 4.14 vẫn ở 4.14 (mục 13).
+
 Bản thân các thành phần (Wazuh, Kafka, OpenBao...) được nâng cấp theo quy trình riêng của chúng, như với bất kỳ bản cài
 nào. Phiên bản cố định của mỗi bản phát hành nằm trong `node/versions.env`.
 
@@ -335,7 +349,7 @@ nftables tuỳ chọn đều dùng chung các nhóm này. Một máy không bao 
 | Nhóm | Cho phép từ | Cổng |
 |---|---|---|
 | Nội bộ cụm | `cluster_cidr` (nếu trống thì `trusted_cidr`) | indexer 9200, 9300; cụm manager 1516 và API 55000; Kafka 9092, 9093; OpenBao 8200, 8201; SeaweedFS 8333, 8380, 8388, 9333, 18380, 18388, 19333; số liệu Vector 9598; node_exporter 9100; backend Shuffle 5001 |
-| Nhận log | `trusted_cidr` | agent 1514, 1515; syslog TLS 6514; syslog thường 5514; log HTTP 8088; syslog của manager 514 (chỉ khi không có hàng đợi); cổng honeypot và DNS; client Velociraptor 8000; trang đích GoPhish 8091 |
+| Nhận log | `trusted_cidr` | agent 1514, 1515 (Wazuh 4) hoặc 1517 (Wazuh 5); syslog TLS 6514; syslog thường 5514; log HTTP 8088; syslog của manager 514 (chỉ khi không có hàng đợi); cổng honeypot và DNS; client Velociraptor 8000; trang đích GoPhish 8091 |
 | Quản trị | `admin_cidr` (nếu trống thì `trusted_cidr`) | giao diện web và API quản trị: dashboard 443, Grafana 3000, Keycloak 8443, giao diện Velociraptor 8889, Shuffle 3001/3443, MISP, IRIS và giao diện của các module khác |
 | Chỉ localhost | không bao giờ mở | Prometheus 9090, quản trị Keycloak 9000, API Velociraptor 8001 |
 | SSH | `admin_cidr`, `cluster_cidr`, máy chủ bootstrap và các phiên đang mở lúc cài; mở cho mọi nơi khi `admin_cidr` trống | cổng SSH đang dùng |
@@ -371,3 +385,56 @@ Trước khi đưa vào vận hành thật:
 
 Log: `/var/log/siem-installer/<role>.log` trên máy, nhật ký sự kiện trong console, `docker logs siem-bootstrap` trên máy
 bootstrap.
+
+## 13. Wazuh 4.14 hay Wazuh 5.0
+
+Phiên bản Wazuh được chọn một lần, trước khi máy Wazuh đầu tiên đăng ký: thẻ **Wazuh version** ở giai đoạn đầu của trình
+hướng dẫn, `install-bootstrap.sh` với plan có `"wazuh_major": "5.0"` trong phần options, `siemctl init --wazuh-major 5.0`,
+hoặc `siemctl design option wazuh_major=5.0`. Mặc định là 4.14. Khi đã có máy Wazuh đăng ký thì lựa chọn bị khoá: Wazuh
+không có cách nâng cấp tại chỗ từ 4 lên 5.
+
+### Wazuh 5.0 khác gì
+
+| | Wazuh 4.14 | Wazuh 5.0 |
+|---|---|---|
+| Hệ điều hành cho indexer, manager, dashboard | Ubuntu 22.04, 24.04, Debian 12 | **Ubuntu 24.04 hoặc 26.04** (bộ cài Wazuh 5 không hỗ trợ hệ nào khác mà bộ cài này dùng; `wazuh_ignore_checks` cho phép lab chạy tiếp) |
+| Cổng agent | 1514 (sự kiện), 1515 (đăng ký bằng mật khẩu) | **1517** (HTTPS, đăng ký bằng token); 1514 và 1515 bị đóng |
+| Đăng ký agent | một mật khẩu cho mọi agent | manager chính tạo một token cho mỗi manager, có hạn `wazuh5_token_days` (mặc định 30 ngày), lưu mã hoá trong vault của máy chủ bootstrap; chỉ manager được ghi. `install.sh --refresh` trên wazuh-1 tạo token mới |
+| Agent chuyển sang manager khác khi lỗi | mỗi agent biết mọi manager | mỗi agent nói chuyện với một manager (chia đều theo từng máy). Đường hàng đợi không bị ảnh hưởng: manager nào còn sống cũng đọc Kafka |
+| Log từ hàng đợi vào Wazuh | logcollector của manager đọc spool | một agent Wazuh 5 trên mỗi máy manager đọc spool (manager Wazuh 5 không còn bộ đọc log); agent này cũng giám sát chính máy manager |
+| Lưu trữ | index `wazuh-alerts-*` theo ngày, policy ISM `siem-retention` | data stream `wazuh-events-v5-*` và `wazuh-findings-v5-*`; bộ cài đặt cho chúng sang index mới mỗi ngày và xoá sau `hot_retention_days`, chia shard chính ra các indexer, và giữ lại các dòng không integration nào của Wazuh giải mã được (`wazuh-events-v5-unclassified`) thay vì bỏ đi |
+| Luật | luật XML của Wazuh, cộng luật của bộ cài cho Falco, OpenCanary và IOC từ MISP | luật Sigma trong indexer; luật Wazuh 4 của bộ cài không được cài (sự kiện vẫn được lưu) |
+| DFIR-IRIS, MISP, Shuffle | nối tự động | ghi là integration làm tay: tạo alerting monitor trên `wazuh-findings-v5-*` với kênh webhook trong dashboard |
+| cloud-logs (AWS, Azure, GCP, Microsoft 365, GitHub) | trên manager chính | **bị từ chối**: manager Wazuh 5 không còn chạy các module này |
+| log_path `direct`, manager Wazuh có sẵn (brownfield) | hỗ trợ | **bị từ chối**: Wazuh 5 không nhận syslog; bộ đọc hàng đợi dành cho manager Wazuh 4 |
+
+Bài kiểm tra đầu cuối của cụm Wazuh 5 gửi một lần đăng nhập SSH thất bại với tên người dùng là một mã ngẫu nhiên
+(`siem-e2e-...`, từ địa chỉ dùng cho tài liệu 192.0.2.10) rồi tìm nó trong `wazuh-events-v5-*` theo `user.name`: Wazuh 5 lưu
+dòng gốc nhưng không đánh chỉ mục dòng đó, nên chỉ tìm được theo các trường đã giải mã.
+
+### Đo bằng image chính thức 5.0.0
+
+`tests/wazuh5-images-check.sh` và các lần chạy tay đi kèm (image indexer, manager, agent, dùng chính các hàm của bộ cài):
+
+- 20.000 dòng ở 4.000 dòng/giây qua spool và agent cục bộ: đủ 20.000; 99.000 dòng ở 4.500/giây: đủ 99.000. Với hàng đợi
+  mặc định của agent (1.024 dòng), một đợt dồn mất 15.722 / 20.000 dòng, nên bộ cài đặt `logcollector.queue_size`.
+- Indexer tạm dừng 60 đến 120 giây khi log đang đến: không mất dòng nào.
+- Manager khởi động lại khi log đang đến: có mất dòng (giữ được 57.131 / 60.000 với gói gửi 16 MB của bộ cài, 40.865 với
+  mặc định 1 MB). Như với 4.14, hãy khởi động lại manager Wazuh 5 khi độ trễ hàng đợi thấp; kho lưu trữ log gốc vẫn giữ
+  mọi dòng.
+
+### Chuyển cụm 4.14 lên Wazuh 5
+
+Wazuh chỉ hỗ trợ dựng một cụm 5.0 mới bên cạnh cụm cũ rồi chuyển dữ liệu (hướng dẫn migration của Wazuh và công cụ
+`wazuh-migrate`). Với bộ cài này:
+
+1. Khởi động một máy chủ bootstrap cho cụm mới với `wazuh_major` 5.0, cài indexer, manager và dashboard mới trên Ubuntu
+   24.04 hoặc 26.04. Giữ cụm 4.14 chạy song song.
+2. Cho cụm mới có hàng đợi và forwarder riêng, rồi chuyển dần từng nhóm nguồn log sang forwarder mới (hoặc `intake_vip`).
+   Hai cụm cùng đọc một topic Kafka với cùng consumer group sẽ chia nhau các dòng log.
+3. Chuyển agent: agent Wazuh 4.14 chỉ dùng được một phần tính năng với manager 5.0, nên hãy cài agent Wazuh 5 (role
+   `wazuh-agent` của cụm mới, hoặc `--refresh` từ máy chủ bootstrap mới).
+4. Dựng lại những gì Wazuh 5 không mang sang: luật tự viết (viết lại thành luật Sigma), integration (alerting monitor),
+   module cloud, dashboard và saved search.
+5. Gỡ cụm 4.14 khi mọi agent và nguồn log đã sang cụm mới. Cảnh báo cũ có thể giữ ở chế độ chỉ đọc qua snapshot của
+   indexer 4.14 (theo hướng dẫn migration của Wazuh).

@@ -5,7 +5,7 @@
 **Deploy a complete open-source SIEM, XDR and SOC stack (Wazuh, Kafka, Vector, SeaweedFS, Suricata, Zeek, MISP, Shuffle, DFIR-IRIS, Velociraptor, Keycloak, OpenBao, Falco, Kyverno and 30+ more) on plain VMs, from one temporary bootstrap server: a staged setup wizard, Minimal / Full / Custom packages, every log through a Kafka queue, remote install over SSH, CIS hardening, an optional host firewall, end-to-end verification, a live topology map, a final report, and a safe decommission of the bootstrap server.**
 
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
-![Version](https://img.shields.io/badge/version-0.4.1-informational)
+![Version](https://img.shields.io/badge/version-0.5.0-informational)
 ![Target OS](https://img.shields.io/badge/target-Ubuntu%2022.04%20%7C%2024.04%20%7C%20Debian%2012-E95420?logo=ubuntu&logoColor=white)
 ![Bootstrap](https://img.shields.io/badge/bootstrap-FastAPI%20%2B%20SQLite-009688?logo=fastapi&logoColor=white)
 ![Console](https://img.shields.io/badge/console-Next.js%20%2B%20Tailwind%20%2B%20shadcn%2Fui-000000?logo=nextdotjs&logoColor=white)
@@ -114,6 +114,7 @@ sequenceDiagram
 - **Add modules months later**: `siemctl restore` (or `install-bootstrap.sh --restore`) starts a new bootstrap server from the handover package with the same CA and secrets; new machines follow the Wazuh version that runs now, and `install.sh --refresh` updates the machines that must know about them.
 - **Every port has an owner**: each port belongs to the cluster, log-intake or admin network (`cluster_cidr`, `trusted_cidr`, `admin_cidr`), and UFW, Docker's chain and the optional nftables firewall all follow the same classes.
 - **One machine per component, or clusters that fail over**: one of each core component is accepted with its single points of failure listed; with several, the indexers, managers, Kafka, SeaweedFS and OpenBao form real clusters, and optional floating addresses (`intake_vip`, `dashboard_vip`, keepalived) keep one address for syslog devices and analysts on a healthy machine.
+- **Wazuh 4.14 or 5.0**: chosen once per cluster in the wizard (`wazuh_major`). Wazuh 5 clusters get token enrollment over 1517 with 1514/1515 closed, a local Wazuh 5 agent that reads the queue on every manager, and retention set on its data streams; what Wazuh 5 cannot do yet is refused or listed as manual ([user guide, section 13](docs/user-guide.md#13-wazuh-414-or-wazuh-50)).
 - **New console**: Next.js server rendering, Tailwind CSS, shadcn/ui, responsive, dark and light themes, CSRF protection, strict security headers.
 - **Script export** per tool, per group or all-in-one, with each tool's name, purpose and category written in the script.
 - **Runs anywhere**: plain VMs on any hypervisor or cloud; SeaweedFS is the default object store; no virtual IP needed (optional on one layer-2 network) and no Kubernetes for the SOC tools.
@@ -301,7 +302,7 @@ Useful node flags: `--list`, `--role a,b`, `--harden/--no-harden`, `--cis-level 
 
 ### Ports and the firewalls
 
-Every port a role opens belongs to one class: **cluster** ports (indexer, Kafka, OpenBao, S3, metrics) accept only `cluster_cidr`, **intake** ports (agents, syslog, HTTP logs, decoys) accept the log sources in `trusted_cidr`, **admin** ports (web UIs) accept `admin_cidr`, and loopback-only ports (Prometheus 9090, Keycloak management 9000, Velociraptor API 8001) are never opened. With `admin_cidr` set, SSH is limited to the admin network, the cluster, the bootstrap server and the sessions open during the install; without it SSH stays open so nobody is locked out. The UFW rules of the hardening (on by default, on every machine, module machines included), the `DOCKER-USER` chain for published container ports (matched on the original port, written on every machine that runs a Docker-based module, before Docker is installed) and the optional nftables table below all use these classes. The manager's syslog port 514 is opened only when logs do not go through the queue. Set the three networks with `install-bootstrap.sh --trusted-cidr/--cluster-cidr/--admin-cidr` or `siemctl design option`; the full table is in the [user guide](docs/user-guide.md#10-ports-and-networks).
+Every port a role opens belongs to one class: **cluster** ports (indexer, Kafka, OpenBao, S3, metrics) accept only `cluster_cidr`, **intake** ports (agents, syslog, HTTP logs, decoys) accept the log sources in `trusted_cidr`, **admin** ports (web UIs) accept `admin_cidr`, and loopback-only ports (Prometheus 9090, Keycloak management 9000, Velociraptor API 8001) are never opened. With `admin_cidr` set, SSH is limited to the admin network, the cluster, the bootstrap server and the sessions open during the install; without it SSH stays open so nobody is locked out. The UFW rules of the hardening (on by default, on every machine, module machines included), the `DOCKER-USER` chain for published container ports (matched on the original port, written on every machine that runs a Docker-based module, before Docker is installed) and the optional nftables table below all use these classes. The manager's syslog port 514 is opened only when logs do not go through the queue. A Wazuh 5 manager opens 1517 for its agents and never 514, 1514 or 1515. Set the three networks with `install-bootstrap.sh --trusted-cidr/--cluster-cidr/--admin-cidr` or `siemctl design option`; the full table is in the [user guide](docs/user-guide.md#10-ports-and-networks).
 
 #### Optional nftables allow-list
 
@@ -310,7 +311,7 @@ Asked at install time, **off by default** (`[y/N]`, `--firewall`). It is its own
 | Port class | Allowed from |
 |---|---|
 | Cluster ports (indexer, Kafka, OpenBao, S3, metrics, Wazuh cluster) | Only the cluster's machines |
-| Intake ports (agents 1514/1515, syslog 6514/5514, HTTP 8088, DNS, honeypots) | The log-source network (`trusted_cidr`) and the cluster |
+| Intake ports (agents 1514/1515, or 1517 with Wazuh 5; syslog 6514/5514, HTTP 8088, DNS, honeypots) | The log-source network (`trusted_cidr`) and the cluster |
 | Admin ports (web UIs, SSH) | The admin network given with `--admin-cidr`, and the cluster |
 
 It **cannot cut your SSH session**: established connections are always accepted, the SSH port in use is always allowed from the admin network, the rules are checked before they are loaded, and a rollback timer (`SIEM_FW_ROLLBACK_SECS`, default 180 s) removes them unless the bootstrap server can still reach the node. Ports that Docker publishes are filtered on their original destination port, so Docker keeps working. The rules come back at boot (`siem-firewall.service`); `siem-firewall-off` removes them. Another health check reports any listening port that the plan does not expect.
@@ -597,6 +598,10 @@ Sandbox: 4 vCPU, Docker, official upstream images; no real VMs. The test scripts
 | Brownfield checks against real Kafka, Wazuh manager, Prometheus and SeaweedFS S3 (positive and negative cases) | `brownfield-test.py` | 12/12 pass |
 | Decommission: complete cluster, handover, wipe, then a new agent enrolls without the bootstrap server | `decommission-test.py` | 9/9 pass |
 | Wazuh configuration with the official images (cloud modules, agent CA check, ISM retention, snapshots) | `wazuh-images-check.sh` | pass (earlier release) |
+| Wazuh 5 in process: `wazuh_major` option and its lock, wizard refusals, `config.yml` accepted by the real 5.0 assistant (certificates for every node), 1517 only in the firewall plan, token ACL in the vault, install.sh versions, end-to-end line, setup-plugin and config helpers on the image's own files | `wazuh5-test.py` | 53/53 pass |
+| Wazuh 5 with the official 5.0.0 indexer, manager and agent images: retention policy loaded, 1514/1515/514 closed, token enrollment (a tampered token refused), local agent reads the spool, end-to-end line found, undecoded lines kept, 20,000-line burst, indexer paused 60 s, manager restart measured | `wazuh5-images-check.sh` | 17/17 (manager restart: 38,000 of 40,000) |
+| Bootstrap data from 0.4.1 opened by 0.5.0: vault, nodes, tokens, facts and secrets kept; the cluster stays on Wazuh 4.14 and refuses a switch to 5.0 | `upgrade-test.py` | 14/14 pass |
+| Module upgrades with the official images: GLPI 11.0.14 to 12.0.3 keeps its data, Dependency-Track 5.2.3 on PostgreSQL, a 4.x Dependency-Track kept on 4.14.8, Oxidized 0.38.1 to 1.0.0 keeps its devices | `module-upgrade-test.sh` | 19/19 pass |
 | Static checks: ShellCheck on every script, pyflakes, TypeScript build of the console | - | clean |
 
 Not tested in the sandbox (needs real VMs, kernel access or hosts the sandbox blocks): full package installs of every role on real Ubuntu and Debian VMs, Kubernetes, Suricata/Zeek capture, and most phase 3 to 6 tools. The stability tests ran on a 4 vCPU sandbox, not on dedicated managers; a reboot of real machines with systemd, the loss of an indexer node and a snapshot restore were not tested. Treat them as **beta** and try them in a lab first. Lab results in issues and pull requests are very welcome.
@@ -626,7 +631,8 @@ A sample deployment report is in [docs/sample-report/](docs/sample-report/deploy
 
 ## Roadmap and known limitations
 
-- Wazuh 5.0 support (new installer paths, no Filebeat). This release targets the maintained 4.14 branch.
+- Wazuh 5: brownfield managers, cloud-logs and the automatic IRIS, MISP and Shuffle integrations (today 4.14 only, manual on 5.0); an agent failover list (Wazuh 5 agents dial one manager); a real-VM run of a Wazuh 5 cluster (tested with the official images only).
+- Dependency-Track 4.x machines: an automatic move to 5.x (its migration tool cannot read the embedded H2 database).
 - Adding Wazuh, Kafka, SeaweedFS or OpenBao nodes to a restored cluster (today: each project's own procedure); restore and expansion in the web console (today: `siemctl`).
 - Module web UIs that serve plain HTTP (GLPI, NetBox, DefectDojo, Dependency-Track, Oxidized, Caldera, ATT&CK Navigator) behind one HTTPS reverse proxy; today keep them on the admin network.
 - RHEL/Rocky support; air-gapped mirrors.

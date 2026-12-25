@@ -33,7 +33,7 @@ from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from . import checks, design as wizard, handover, pki, remote, topology, vault
 from .config import (ALWAYS_IN_BUNDLE, DEFAULT_OPTIONS, DOCKER_ROLES, EXISTING, EXPORT_GROUPS, GROUPS, NODE_DIR, PHASES,
                      EXPANSION_LOCKED, ROLE_BY_ID, ROLE_IDS, ROLES, SECRET_GROUPS, SECRET_SHARED, SOURCES,
-                     USES_DOCKER, VIP_OPTIONS, WAZUH_ROLES, port_classes)
+                     USES_DOCKER, VIP_OPTIONS, WAZUH_ROLES, port_classes, wazuh5, wazuh_check_ports)
 from .db import DB
 
 STATUS_OK = {"healthy"}
@@ -128,6 +128,9 @@ def create_app(data_dir: Path, node_dir: Path = NODE_DIR, background: bool = Tru
         db.load_redactions()
         ca_key = pki.decrypt_key_pem((data_dir / "pki" / "ca.key.enc").read_bytes(), passphrase)
     server_cert = (data_dir / "pki" / "server.crt").read_bytes()
+    def role_check_ports(role: str) -> list[int]:
+        return wazuh_check_ports(opts) if role == "wazuh-server" else ROLE_BY_ID[role]["check_ports"]
+
     bundle = build_bundle(node_dir)
     bundle_sha = hashlib.sha256(bundle).hexdigest()
     limiter = FailLimiter()
@@ -334,7 +337,11 @@ def create_app(data_dir: Path, node_dir: Path = NODE_DIR, background: bool = Tru
     def counted(rows: list[dict], role: str) -> int:
         return sum(1 for r in rows if r["role"] == role and r["requested"])
 
-    def secret_allowed(node_roles: list[str], name: str) -> bool:
+    def secret_allowed(node_roles: list[str], name: str, write: bool = False) -> bool:
+        # Wazuh 5 enrollment tokens: written by the master manager only, read by every machine (an agent enrolls
+        # with the token of the manager it dials; the token pins the Wazuh CA, so nobody else may replace it)
+        if name.startswith("wazuh/enrollment_token/"):
+            return "wazuh-server" in node_roles if write else True
         if any(r in SECRET_SHARED.get(name, []) for r in node_roles):
             return True
         group = name.split("/", 1)[0]
@@ -392,7 +399,7 @@ def create_app(data_dir: Path, node_dir: Path = NODE_DIR, background: bool = Tru
                                    "ok": ok, "checks": checks})
             pchecks = ports.get(n["id"], [])
             if opts.get("bootstrap_port_checks"):
-                expected = {p for r in nroles for p in ROLE_BY_ID[r["role"]]["check_ports"]}
+                expected = {p for r in nroles for p in role_check_ports(r["role"])}
                 got = {p["port"]: p for p in pchecks}
                 ports_ok = all(p in got and got[p]["ok"] for p in expected)
             else:
@@ -440,7 +447,7 @@ def create_app(data_dir: Path, node_dir: Path = NODE_DIR, background: bool = Tru
                     by_node: dict[str, dict] = {}
                     for r in rows:
                         d = by_node.setdefault(r["node_id"], {"ip": r["ip"], "ports": set(), "ready": True})
-                        d["ports"].update(ROLE_BY_ID[r["role"]]["check_ports"])
+                        d["ports"].update(role_check_ports(r["role"]))
                         if r["status"] not in ("installed", "healthy", "unhealthy"):
                             d["ready"] = False
                     for node_id, d in by_node.items():
@@ -782,7 +789,7 @@ def create_app(data_dir: Path, node_dir: Path = NODE_DIR, background: bool = Tru
     @app.put("/api/v1/secrets/{name:path}")
     async def secret_put(name: str, request: Request, create_only: int = 0,
                          node: dict = Depends(require_any_node)) -> dict:
-        if not secret_allowed(node["roles"], name):
+        if not secret_allowed(node["roles"], name, write=True):
             raise HTTPException(403, "The node may not write this secret")
         if db.key is None:
             raise HTTPException(503, "The vault is locked")
@@ -818,7 +825,8 @@ def create_app(data_dir: Path, node_dir: Path = NODE_DIR, background: bool = Tru
         lines = ["nodes:", "  indexer:"]
         for x in sec["wazuh-indexer"]:
             lines += [f"    - name: {x['name']}", f"      ip: \"{x['ip']}\""]
-        lines.append("  server:")
+        # Wazuh 5's installation assistant names the section "manager", Wazuh 4's "server"
+        lines.append("  manager:" if wazuh5(opts) else "  server:")
         multi = len(sec["wazuh-server"]) > 1
         for x in sec["wazuh-server"]:
             lines += [f"    - name: {x['name']}", f"      ip: \"{x['ip']}\""]
@@ -885,6 +893,9 @@ def create_app(data_dir: Path, node_dir: Path = NODE_DIR, background: bool = Tru
             db.meta_set("design", d)
         # the HA stage checks whether roles with several machines have their floating address set
         d["vips"] = {o: opts.get(o, "") for o in VIP_OPTIONS.values()}
+        # the core and module stages check what Wazuh 5 cannot do yet (option wazuh_major)
+        d["wazuh_major"] = opts.get("wazuh_major") or "4.14"
+        d["log_path"] = opts.get("log_path") or "auto"
         return d
 
     def design_save(d: dict) -> dict:
@@ -1079,7 +1090,13 @@ def create_app(data_dir: Path, node_dir: Path = NODE_DIR, background: bool = Tru
     @app.get("/ui/api/design/options", dependencies=[Depends(require_viewer)])
     def ui_design_options_get() -> dict:
         return {k: opts.get(k) or "" for k in NETWORK_OPTIONS + tuple(VIP_OPTIONS.values())} | \
-            {"live_versions": opts.get("live_versions") or {}, "machines_installed": bool(db.q("SELECT 1 FROM nodes LIMIT 1"))}
+            {"live_versions": opts.get("live_versions") or {}, "machines_installed": bool(db.q("SELECT 1 FROM nodes LIMIT 1")),
+             "wazuh_major": opts.get("wazuh_major") or "4.14", "wazuh_major_locked": wazuh_major_locked()}
+
+    def wazuh_major_locked() -> bool:
+        """The Wazuh major version is fixed once a Wazuh machine has registered (or config.yml was handed out)."""
+        return bool(db.meta_get("wazuh_config_locked")) or bool(
+            db.q("SELECT 1 FROM node_roles WHERE role IN ('wazuh-indexer','wazuh-server','wazuh-dashboard') LIMIT 1"))
 
     @app.post("/ui/api/design/options", dependencies=[Depends(require_admin)])
     def ui_design_options(body: dict) -> dict:
@@ -1113,13 +1130,23 @@ def create_app(data_dir: Path, node_dir: Path = NODE_DIR, background: bool = Tru
                     if other:
                         raise HTTPException(400, f"{k} {v} is already used by {other[0]}")
                 changed[k] = v
+            elif k == "wazuh_major":
+                if v not in ("4.14", "5.0"):
+                    raise HTTPException(400, "wazuh_major must be 4.14 or 5.0")
+                if v != (opts.get("wazuh_major") or "4.14") and wazuh_major_locked():
+                    raise HTTPException(409, "Wazuh machines are already registered: the Wazuh version cannot change. "
+                                             "Wazuh 5 has no in-place upgrade from 4.x; build a new cluster and move the "
+                                             "agents (docs/user-guide.md, Wazuh 5)")
+                changed[k] = v
             elif k == "wazuh_version":
-                if v and not re.fullmatch(r"4\.\d+\.\d+", v):
-                    raise HTTPException(400, "wazuh_version must be a Wazuh 4.x version such as 4.14.12")
+                major = "5" if wazuh5(opts) else "4"
+                if v and not re.fullmatch(major + r"\.\d+\.\d+", v):
+                    raise HTTPException(400, f"wazuh_version must be a Wazuh {major}.x version such as "
+                                             f"{'5.0.0' if major == '5' else '4.14.12'} (the cluster runs Wazuh {major})")
                 changed["live_versions"] = dict(opts.get("live_versions") or {}, wazuh=v) if v else \
                     {x: y for x, y in (opts.get("live_versions") or {}).items() if x != "wazuh"}
             else:
-                raise HTTPException(400, f"Unknown option {k} (allowed: {', '.join(NETWORK_OPTIONS + tuple(VIP_OPTIONS.values()))}, wazuh_version)")
+                raise HTTPException(400, f"Unknown option {k} (allowed: {', '.join(NETWORK_OPTIONS + tuple(VIP_OPTIONS.values()))}, wazuh_major, wazuh_version)")
         opts.update(changed)
         disk = json.loads((data_dir / "plan.json").read_text())
         disk.setdefault("options", {}).update(changed)
@@ -1134,7 +1161,7 @@ def create_app(data_dir: Path, node_dir: Path = NODE_DIR, background: bool = Tru
         if any(k in VIP_OPTIONS.values() for k in changed) and db.q("SELECT 1 FROM nodes LIMIT 1"):
             db.event("warn", "Floating address changed: run install.sh --refresh on the forwarders or dashboards, and "
                              "install.sh --renew-cert on the forwarders so their certificate names the new address")
-        return {k: opts.get(k) for k in NETWORK_OPTIONS + tuple(VIP_OPTIONS.values()) + ("live_versions",)}
+        return {k: opts.get(k) for k in NETWORK_OPTIONS + tuple(VIP_OPTIONS.values()) + ("live_versions", "wazuh_major")}
 
     @app.post("/ui/api/design/apply", dependencies=[Depends(require_admin)])
     def ui_design_apply() -> dict:

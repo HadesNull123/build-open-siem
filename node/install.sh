@@ -381,14 +381,31 @@ else
 fi
 # Versions found on the running cluster (a cluster extended months later, after its components were upgraded):
 # a new Wazuh agent must never be newer than the managers, so it takes the managers' version.
+# Wazuh branch of the cluster (plan option wazuh_major, fixed before the first Wazuh machine registered)
+if [[ "$(json_get "$SIEM_ETC/node.json" "str(d['options'].get('wazuh_major') or '4.14')")" == 5* ]]; then
+  # read by the role scripts sourced later
+  WAZUH_MAJOR="$WAZUH5_MAJOR"
+  # shellcheck disable=SC2034
+  WAZUH_INSTALL_URL="$WAZUH5_INSTALL_URL"
+  # shellcheck disable=SC2034
+  WAZUH_AGENT_VERSION="$WAZUH5_AGENT_VERSION"
+  # shellcheck disable=SC2034
+  WAZUH_APT_REPO="$WAZUH5_APT_REPO"
+fi
 LIVE_WAZUH="$(json_get "$SIEM_ETC/node.json" "(d['options'].get('live_versions') or {}).get('wazuh','')")"
-if [[ "$LIVE_WAZUH" =~ ^4\.[0-9]+\.[0-9]+$ ]]; then
-  # shellcheck disable=SC2034  # read by the role scripts sourced later
+if [[ -n "$LIVE_WAZUH" && "${LIVE_WAZUH%%.*}" != "${WAZUH_MAJOR%%.*}" ]]; then
+  die "live_versions.wazuh '$LIVE_WAZUH' is not a Wazuh ${WAZUH_MAJOR%%.*}.x version, but the cluster runs Wazuh $WAZUH_MAJOR (option wazuh_major)"
+elif [[ "$LIVE_WAZUH" =~ ^4\.[0-9]+\.[0-9]+$ ]]; then
+  # shellcheck disable=SC2034
   WAZUH_AGENT_VERSION="${LIVE_WAZUH}-1"
   WAZUH_MAJOR="${LIVE_WAZUH%.*}"
   note "The cluster's Wazuh managers run $LIVE_WAZUH: Wazuh agents on this machine use that version"
+elif [[ "$LIVE_WAZUH" =~ ^5\.[0-9]+\.[0-9]+$ ]]; then
+  # shellcheck disable=SC2034
+  WAZUH_AGENT_VERSION="${LIVE_WAZUH}*"
+  note "The cluster's Wazuh managers run $LIVE_WAZUH: Wazuh agents on this machine use that version"
 elif [[ -n "$LIVE_WAZUH" ]]; then
-  die "live_versions.wazuh '$LIVE_WAZUH' is not a Wazuh 4.x version such as 4.14.12 (Wazuh 5 is not supported yet)"
+  die "live_versions.wazuh '$LIVE_WAZUH' is not a Wazuh version such as 4.14.12 or 5.0.0"
 fi
 
 mapfile -t MY_ROLES < <(json_get "$SIEM_ETC/node.json" "chr(10).join(d['order'])")

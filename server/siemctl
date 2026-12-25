@@ -132,6 +132,10 @@ def cmd_init(a: argparse.Namespace) -> None:
         ntp = ask("Internal NTP servers (comma separated, empty = default)", "")
         opts["ntp_servers"] = [x.strip() for x in ntp.split(",") if x.strip()]
         opts["agent_on_all_nodes"] = ask("Install the Wazuh agent on every machine (y/n)", "y").lower().startswith("y")
+    if a.wazuh_major:
+        opts["wazuh_major"] = a.wazuh_major
+    if str(opts.get("wazuh_major")) not in ("4.14", "5.0"):
+        sys.exit("wazuh_major must be 4.14 or 5.0")
     import ipaddress
     for k in ("trusted_cidr", "cluster_cidr", "admin_cidr"):
         v = getattr(a, k, None)
@@ -261,6 +265,8 @@ def cmd_restore(a: argparse.Namespace) -> None:
     opts = dict(DEFAULT_OPTIONS)
     opts.update(plan.get("options", {}))
     opts["live_versions"] = live
+    if str(live.get("wazuh", "")).startswith("5."):
+        opts["wazuh_major"] = "5.0"
     old_cluster = plan.get("cluster_name")
     plan.update({"bootstrap_url": url.rstrip("/"), "options": opts, "restored_at": time.time()})
 
@@ -763,7 +769,7 @@ def cmd_design(a: argparse.Namespace) -> None:
         body = {}
         for kv in (a.value or "").split(","):
             if "=" not in kv:
-                sys.exit("Use KEY=VALUE[,KEY=VALUE]: trusted_cidr, cluster_cidr, admin_cidr, intake_vip, dashboard_vip, wazuh_version")
+                sys.exit("Use KEY=VALUE[,KEY=VALUE]: trusted_cidr, cluster_cidr, admin_cidr, intake_vip, dashboard_vip, wazuh_major, wazuh_version")
             k, v = kv.split("=", 1)
             body[k.strip()] = v.strip()
         print(json.dumps(server_api(a, "POST", "/ui/api/design/options", body), indent=2))
@@ -885,6 +891,8 @@ def main() -> None:
     p.add_argument("--name")
     p.add_argument("--preset", choices=list(PRESETS), help="size tier: pre-fills the machine counts")
     p.add_argument("--package", choices=list(PACKAGES), help="minimal (default), full or custom")
+    p.add_argument("--wazuh-major", choices=["4.14", "5.0"],
+                   help="Wazuh major version of the new cluster: 4.14 (default) or 5.0 (see 'Wazuh 5' in the user guide)")
     p.add_argument("--wizard", action="store_true",
                    help="leave the plan open: lock each stage in the web UI or with 'siemctl design', then apply")
     p.add_argument("--plan", help="your own plan.json file")
@@ -980,7 +988,7 @@ def main() -> None:
                                       "option", "accept-spof", "lock", "unlock", "apply"])
     p.add_argument("value", nargs="?", default="", help="tier name, package, role=count list, component, stage, "
                    "for accept-spof a comma separated list of ids (or all), for option KEY=VALUE pairs "
-                   "(trusted_cidr, cluster_cidr, admin_cidr, intake_vip, dashboard_vip, wazuh_version)")
+                   "(trusted_cidr, cluster_cidr, admin_cidr, intake_vip, dashboard_vip, wazuh_major, wazuh_version)")
     p.add_argument("--remove", action="store_true", help="with 'existing': install the component instead")
     p.add_argument("--json", action="store_true")
     p.add_argument("--yes", action="store_true", help="answer yes to the confirmation")
